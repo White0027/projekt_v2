@@ -1595,13 +1595,11 @@ def _save_state_unlocked(state: dict) -> None:
 
 
 def _prague_now_str(with_year: bool = False) -> str:
+    fmt = "%d.%m.%Y %H:%M" if with_year else "%d.%m. %H:%M"
     try:
         prague_ts = pd.Timestamp(datetime.now(timezone.utc)).tz_convert("Europe/Prague")
-        tz_abbr = prague_ts.tzname() or "CET"
-        fmt = "%d.%m.%Y %H:%M" if with_year else "%d.%m. %H:%M"
-        return f"{prague_ts.strftime(fmt)} {tz_abbr}"
+        return prague_ts.strftime(fmt)
     except Exception:
-        fmt = "%d.%m.%Y %H:%M" if with_year else "%d.%m. %H:%M"
         return datetime.now().strftime(fmt)
 
 
@@ -1635,8 +1633,13 @@ def _http_request_json(
                     return True, "OK", parsed_resp, status
                 return False, f"HTTP {status}", parsed_resp, status
         except urllib.error.HTTPError as e:
+            parsed_err = None
             try:
-                err_body = e.read().decode("utf-8", errors="ignore")[:260]
+                full_err = e.read().decode("utf-8", errors="ignore")
+                err_body = full_err[:260]
+                decoded_err = json.loads(full_err)
+                if isinstance(decoded_err, dict):
+                    parsed_err = decoded_err
             except Exception:
                 err_body = str(e)
             if e.code == 429 and attempt < max_retries - 1:
@@ -1647,16 +1650,14 @@ def _http_request_json(
                         retry_after = float(hdr_ra)
                     except ValueError:
                         pass
-                else:
+                elif parsed_err and parsed_err.get("retry_after") is not None:
                     try:
-                        parsed = json.loads(err_body)
-                        if isinstance(parsed, dict) and parsed.get("retry_after") is not None:
-                            retry_after = float(parsed["retry_after"])
+                        retry_after = float(parsed_err["retry_after"])
                     except Exception:
                         pass
                 time.sleep(max(0.5, min(10.0, retry_after)))
                 continue
-            return False, f"HTTP {e.code}: {err_body}", None, int(e.code)
+            return False, f"HTTP {e.code}: {err_body}", parsed_err, int(e.code)
         except Exception as e:
             if attempt < max_retries - 1:
                 time.sleep(1.0 * (attempt + 1))
@@ -1673,31 +1674,68 @@ def _http_post_json(url: str, payload: dict, timeout: int = 10, max_retries: int
 def send_discord_message(webhook_url: str, title: str, lines: list[str], color: int = 0x0EA5E9) -> tuple[bool, str]:
     if not webhook_url:
         return False, "Chybí Discord Webhook URL."
+    embed: dict[str, object] = {
+        "title": title[:250],
+        "color": color,
+    }
+    if lines:
+        embed["description"] = "\n".join(lines)[:4000]
     payload = {
         "username": "Market Toolset Bot",
-        "embeds": [
-            {
-                "title": title[:250],
-                "description": "\n".join(lines)[:3800],
-                "color": color,
-                "footer": {"text": f"Local Market Toolset · {_prague_now_str(with_year=True)}"},
-            }
-        ],
+        "embeds": [embed],
     }
     return _http_post_json(webhook_url, payload)
+
+
+_TG_MIGRATED_CHATS: dict[str, str] = {}
+_TG_MIGRATED_LOCK = threading.Lock()
+
+
+def _tg_api_call(
+    bot_token: str,
+    tg_method: str,
+    chat_id: str,
+    extra_payload: dict,
+) -> tuple[bool, str, dict | None, int, str]:
+    orig_id = str(chat_id).strip()
+    with _TG_MIGRATED_LOCK:
+        eff_id = _TG_MIGRATED_CHATS.get(orig_id, orig_id)
+
+    url = f"https://api.telegram.org/bot{bot_token}/{tg_method}"
+    payload = {**extra_payload, "chat_id": eff_id}
+    ok, err, resp_data, status_code = _http_request_json(url, payload, method="POST")
+
+    # Automatické přesměrování, když Telegram povýšil skupinu na supergroup (migrate_to_chat_id)
+    if (not ok) and status_code == 400 and isinstance(resp_data, dict):
+        mig_id = (resp_data.get("parameters") or {}).get("migrate_to_chat_id")
+        if mig_id is not None and str(mig_id) != eff_id:
+            eff_id = str(mig_id)
+            with _TG_MIGRATED_LOCK:
+                _TG_MIGRATED_CHATS[orig_id] = eff_id
+            print(
+                f"INFO: Telegram skupina byla povýšena na supergroup – automaticky přesměrováno na chat_id {eff_id} "
+                f"(doporučení: aktualizuj TELEGRAM_CHAT_ID v nastavení/Secrets na {eff_id})."
+            )
+            payload = {**extra_payload, "chat_id": eff_id}
+            ok, err, resp_data, status_code = _http_request_json(url, payload, method="POST")
+
+    return ok, err, resp_data, status_code, eff_id
 
 
 def send_telegram_message(bot_token: str, chat_id: str, html_text: str) -> tuple[bool, str]:
     if not bot_token or not chat_id:
         return False, "Chybí Telegram Bot Token nebo Chat ID."
-    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-    payload = {
-        "chat_id": chat_id,
-        "text": html_text[:4000],
-        "parse_mode": "HTML",
-        "disable_web_page_preview": True,
-    }
-    return _http_post_json(url, payload)
+    ok, msg, _, _, _ = _tg_api_call(
+        bot_token,
+        "sendMessage",
+        chat_id,
+        {
+            "text": html_text[:4000],
+            "parse_mode": "HTML",
+            "disable_web_page_preview": True,
+        },
+    )
+    return ok, msg
 
 
 def dispatch_alert(cfg: dict, kind: str, title: str, plain_lines: list[str], tg_html: str, color: int = 0x0EA5E9) -> dict:
@@ -1747,148 +1785,110 @@ def _discord_webhook_edit_url(webhook_url: str, message_id: str) -> str:
 def format_pinned_dashboard(limits: list[dict]) -> dict:
     esc = html.escape
     ts_short = _prague_now_str(with_year=False)
-    ts_full = _prague_now_str(with_year=True)
 
     xau = next((x for x in limits if x.get("mode") == "xau_donchian"), None)
     sd_limits = sorted(
         [x for x in limits if x.get("mode") != "xau_donchian"],
         key=lambda x: (float(x.get("distance_atr", 99.0)), float(x.get("distance_pct", 99.0))),
     )
-    c_4h = sum(1 for x in sd_limits if x.get("timeframe") == "4H")
-    c_1d = sum(1 for x in sd_limits if x.get("timeframe") == "1D")
 
-    title = "📌 ŽIVÝ PŘEHLED P4 SETUPŮ (od nejbližšího)"
+    title = "OVERVIEW"
 
-    tg_header_lines = [
-        f"<b>{esc(title)}</b>",
-        f"🕒 Aktualizováno: <code>{esc(ts_short)}</code> · Limitů: <b>{len(sd_limits)}</b> ({c_4h}× 4H, {c_1d}× 1D)",
-        f"🛡️ C1: Risk <code>${RECOMMENDED_RISK_USD}</code> (0,5 %) · <b>Max {MAX_CONCURRENT_POSITIONS} pozice</b> · Same-pair zámek",
-    ]
-    dc_header_lines = [
-        f"🕒 **Aktualizováno:** `{ts_short}` · **Limitů:** **{len(sd_limits)}** ({c_4h}× 4H, {c_1d}× 1D)",
-        f"🛡️ **C1:** Risk `${RECOMMENDED_RISK_USD}` (0,5 %) · **Max {MAX_CONCURRENT_POSITIONS} pozice** · Same-pair zámek (neber 1D+4H stejný pár)",
-    ]
+    tg_sections: list[str] = [f"<b>{esc(title)}</b>\nUpdated: <code>{esc(ts_short)}</code>"]
+    dc_sections: list[str] = [f"Updated: `{ts_short}`"]
 
     if xau is not None:
         x_dec = int(xau.get("decimals", 2) or 2)
         x_dir = str(xau.get("direction", ""))
         x_entry = f"{float(xau['entry']):.{x_dec}f}"
         x_sl = f"{float(xau['sl']):.{x_dec}f}"
-        x_price = f"{float(xau['price']):.{x_dec}f}"
         if xau.get("donchian_state") == "active_trend":
             open_r = float(xau.get("open_r", 0.0) or 0.0)
-            tg_header_lines.append("")
-            tg_header_lines.append(
-                f"🥇 <b>XAUUSD [4H Donchian]: 🚀 AKTIVNÍ {esc(x_dir)} ({open_r:+.1f}R)</b>\n"
-                f"   Vstup: <code>{esc(x_entry)}</code> · <b>15b Trail SL:</b> <code>{esc(x_sl)}</code> · Cena: <code>{esc(x_price)}</code>"
+            tg_sections.append(
+                f"<b>XAUUSD:</b> ACTIVE {esc(x_dir)} ({open_r:+.1f}R)\n"
+                f"Entry: <code>{esc(x_entry)}</code>\n"
+                f"Trail SL: <code>{esc(x_sl)}</code>"
             )
-            dc_header_lines.append("")
-            dc_header_lines.append(
-                f"🥇 **XAUUSD [4H Donchian]: 🚀 AKTIVNÍ {x_dir} ({open_r:+.1f}R)**\n"
-                f"   Vstup: `{x_entry}` · **15b Trail SL:** `{x_sl}` · Cena: `{x_price}`"
+            dc_sections.append(
+                f"**XAUUSD:** ACTIVE {x_dir} ({open_r:+.1f}R)\n"
+                f"Entry: `{x_entry}`\n"
+                f"Trail SL: `{x_sl}`"
             )
         else:
-            x_atr = float(xau.get("distance_atr", 0.0) or 0.0)
-            bo_word = "nad" if x_dir == "LONG" else "pod"
-            tg_header_lines.append("")
-            tg_header_lines.append(
-                f"🥇 <b>XAUUSD [4H Donchian]:</b> ⏳ Čeká 4H Close {esc(x_dir)}\n"
-                f"   Průraz {bo_word} <code>{esc(x_entry)}</code> ({x_atr:.2f}× ATR) · SL 2×ATR: <code>{esc(x_sl)}</code>"
+            tg_sections.append(
+                f"<b>XAUUSD:</b>\n"
+                f"Waiting for 4H Close {esc(x_dir)}\n"
+                f"Entry: <code>{esc(x_entry)}</code>\n"
+                f"SL: <code>{esc(x_sl)}</code>"
             )
-            dc_header_lines.append("")
-            dc_header_lines.append(
-                f"🥇 **XAUUSD [4H Donchian]:** ⏳ Čeká 4H Close {x_dir}\n"
-                f"   Průraz {bo_word} `{x_entry}` ({x_atr:.2f}× ATR) · SL 2×ATR: `{x_sl}`"
+            dc_sections.append(
+                f"**XAUUSD:**\n"
+                f"Waiting for 4H Close {x_dir}\n"
+                f"Entry: `{x_entry}`\n"
+                f"SL: `{x_sl}`"
             )
 
-    tg_header_lines.append("")
-    tg_header_lines.append("🎯 <b>ČEKAJÍCÍ LIMITY (po TP/SL ber 1. volný shora):</b>")
-    dc_header_lines.append("")
-    dc_header_lines.append("🎯 **ČEKAJÍCÍ LIMITY (po TP/SL ber 1. volný shora):**")
-
-    tg_footer = "\n\n💡 <i>🔥 ≤0.8 ATR (blízko) · 🟢 ≤1.5 ATR · ⭐A+ 4H TL · ⚠️POI &lt;2R</i>"
-    dc_footer_inline = "\n\n💡 *🔥 ≤0.8 ATR (blízko) · 🟢 ≤1.5 ATR · ⭐A+ 4H TL · ⚠️POI <2R*"
-
-    tg_body = "\n".join(tg_header_lines)
-    dc_body = "\n".join(dc_header_lines)
+    tg_body = "\n\n".join(tg_sections) + "\n\n<b>PENDING LIMITS:</b>"
+    dc_body = "\n\n".join(dc_sections) + "\n\n**PENDING LIMITS:**"
 
     if not sd_limits:
-        tg_body += "\n• Momentálně žádný čerstvý limit ve směru 1D EMA200."
-        dc_body += "\n• Momentálně žádný čerstvý limit ve směru 1D EMA200."
+        tg_body += "\n<i>None</i>"
+        dc_body += "\n*None*"
     else:
         tg_included = 0
         dc_included = 0
-        last_tg_atr = 0.0
-        last_dc_atr = 0.0
 
         for idx, lim in enumerate(sd_limits, start=1):
             dec = int(lim.get("decimals", 5) or 5)
-            atr_d = float(lim.get("distance_atr", 99.0))
-            icon = "🔥" if atr_d <= 0.8 else ("🟢" if atr_d <= 1.5 else "⚪")
             side = "BUY" if lim.get("direction") == "LONG" else "SELL"
-            strat = str(lim.get("strategy_label") or lim.get("timeframe") or "")
             key = str(lim.get("key", ""))
-            dist = lim.get("distance", 0)
-            unit = str(lim.get("unit", ""))
+            star = " ⭐" if lim.get("a_plus") else ""
 
             entry_s = f"{float(lim['entry']):.{dec}f}"
             sl_s = f"{float(lim['sl']):.{dec}f}"
             tp_s = f"{float(lim['tp']):.{dec}f}" if lim.get("tp") is not None else "—"
 
-            badges_tg = ""
-            badges_dc = ""
-            if lim.get("a_plus"):
-                badges_tg += " ⭐A+"
-                badges_dc += " ⭐A+"
-            days_left = lim.get("days_left")
-            if days_left is not None and float(days_left) <= 7.0:
-                d_int = max(0, int(round(float(days_left))))
-                badges_tg += f" ⏰{d_int}d"
-                badges_dc += f" ⏰{d_int}d"
-
             poi_tg = ""
             poi_dc = ""
             if lim.get("rr_to_poi") is not None:
                 poi_r = float(lim["rr_to_poi"])
-                warn = "⚠️" if poi_r < 2.0 else ""
-                poi_tg = f" · {warn}POI {poi_r:.1f}R"
-                poi_dc = f" · {warn}POI {poi_r:.1f}R"
+                warn = " ⚠️" if poi_r < 2.0 else ""
+                poi_tg = f"\n<i>POI {poi_r:.1f}R</i>{warn}"
+                poi_dc = f"\n*POI {poi_r:.1f}R*{warn}"
 
+            sep = "\n" if idx == 1 else "\n\n"
             item_tg = (
-                f"\n<b>{idx}. {icon} {esc(key)}</b> [{esc(strat)}] {side}{badges_tg} · <b>{atr_d:.2f}× ATR</b> ({esc(str(dist))} {esc(unit)})\n"
-                f"   E: <code>{esc(entry_s)}</code> · SL: <code>{esc(sl_s)}</code> · TP: <code>{esc(tp_s)}</code>{poi_tg}"
+                f"{sep}<b>{idx}. {esc(key)} {side}{star}</b>\n"
+                f"Entry: <code>{esc(entry_s)}</code>\n"
+                f"SL: <code>{esc(sl_s)}</code>\n"
+                f"TP: <code>{esc(tp_s)}</code>{poi_tg}"
             )
             item_dc = (
-                f"\n**{idx}. {icon} {key}** [{strat}] {side}{badges_dc} · **{atr_d:.2f}× ATR** ({dist} {unit})\n"
-                f"   E: `{entry_s}` · SL: `{sl_s}` · TP: `{tp_s}`{poi_dc}"
+                f"{sep}**{idx}. {key} {side}{star}**\n"
+                f"Entry: `{entry_s}`\n"
+                f"SL: `{sl_s}`\n"
+                f"TP: `{tp_s}`{poi_dc}"
             )
 
-            if tg_included == idx - 1 and (len(tg_body) + len(item_tg) + len(tg_footer) + 90) <= 3950:
+            if tg_included == idx - 1 and (len(tg_body) + len(item_tg) + 40) <= 4000:
                 tg_body += item_tg
                 tg_included += 1
-                last_tg_atr = atr_d
 
-            if dc_included == idx - 1 and (len(dc_body) + len(item_dc) + len(dc_footer_inline) + 90) <= 3850:
+            if dc_included == idx - 1 and (len(dc_body) + len(item_dc) + 40) <= 3950:
                 dc_body += item_dc
                 dc_included += 1
-                last_dc_atr = atr_d
 
         rem_tg = len(sd_limits) - tg_included
         if rem_tg > 0:
-            tg_body += f"\n<i>… + dalších {rem_tg} vzdálenějších zón (&gt; {last_tg_atr:.1f}× ATR)</i>"
+            tg_body += f"\n\n<i>… +{rem_tg} more</i>"
         rem_dc = len(sd_limits) - dc_included
         if rem_dc > 0:
-            dc_body += f"\n*… + dalších {rem_dc} vzdálenějších zón (> {last_dc_atr:.1f}× ATR)*"
-
-    tg_html = tg_body + tg_footer
-    discord_desc = dc_body + dc_footer_inline
-    discord_footer = f"📌 Připni si tuto zprávu v kanálu · Tiše aktualizováno: {ts_full}"
+            dc_body += f"\n\n*… +{rem_dc} more*"
 
     return {
         "title": title,
-        "tg_html": tg_html,
-        "discord_desc": discord_desc,
-        "discord_footer": discord_footer,
+        "tg_html": tg_body,
+        "discord_desc": dc_body,
         "color": 0x0EA5E9,
     }
 
@@ -1907,39 +1907,49 @@ def sync_pinned_dashboard(cfg: dict, limits: list[dict]) -> dict:
     actions: dict[str, str] = {}
     errors: list[str] = []
 
-    # 1. Telegram (sendMessage + pinChatMessage -> tichý editMessageText)
+    # 1. Telegram (sendMessage + pinChatMessage -> tichý editMessageText + auto supergroup migrace)
     tg_token = str(cfg.get("telegram_bot_token") or "").strip()
     tg_chat_id = str(cfg.get("telegram_chat_id") or "").strip()
     if tg_token and tg_chat_id:
-        tg_hash = _short_secret_hash(tg_chat_id)
+        tg_src_hash = _short_secret_hash(tg_chat_id)
         stored_msg_id = pin_state.get("telegram_message_id")
-        if pin_state.get("telegram_chat_hash") != tg_hash:
+        known_hashes = {
+            pin_state.get("telegram_chat_hash"),
+            pin_state.get("telegram_source_chat_hash"),
+        }
+        if tg_src_hash not in known_hashes:
             stored_msg_id = None
 
         need_create_tg = stored_msg_id is None
         if stored_msg_id is not None:
-            edit_url = f"https://api.telegram.org/bot{tg_token}/editMessageText"
-            edit_payload = {
-                "chat_id": tg_chat_id,
-                "message_id": int(stored_msg_id),
-                "text": rendered["tg_html"],
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-            }
-            ok, err, _, status_code = _http_request_json(edit_url, edit_payload, method="POST")
+            ok, err, _, status_code, eff_chat_id = _tg_api_call(
+                tg_token,
+                "editMessageText",
+                tg_chat_id,
+                {
+                    "message_id": int(stored_msg_id),
+                    "text": rendered["tg_html"],
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                },
+            )
             err_low = err.lower()
             if ok or (status_code == 400 and "message is not modified" in err_low):
+                pin_state["telegram_chat_hash"] = _short_secret_hash(eff_chat_id)
+                pin_state["telegram_source_chat_hash"] = tg_src_hash
                 channels_ok.append("Telegram")
                 actions["telegram"] = "unchanged" if (not ok) else "updated"
-                if not pin_state.get("telegram_pinned", False):
-                    pin_url = f"https://api.telegram.org/bot{tg_token}/pinChatMessage"
-                    p_ok, p_err, _, _ = _http_request_json(
-                        pin_url,
-                        {"chat_id": tg_chat_id, "message_id": int(stored_msg_id), "disable_notification": True},
-                        method="POST",
+                if not pin_state.get("telegram_pinned", False) and not pin_state.get("telegram_pin_forbidden", False):
+                    p_ok, p_err, _, _, _ = _tg_api_call(
+                        tg_token,
+                        "pinChatMessage",
+                        eff_chat_id,
+                        {"message_id": int(stored_msg_id), "disable_notification": True},
                     )
                     if p_ok or "not_modified" in p_err.lower():
                         pin_state["telegram_pinned"] = True
+                    elif "not enough rights" in p_err.lower():
+                        pin_state["telegram_pin_forbidden"] = True
             elif status_code == 400 and any(
                 tok in err_low for tok in ("message to edit not found", "message_id_invalid", "message can't be edited")
             ):
@@ -1948,27 +1958,33 @@ def sync_pinned_dashboard(cfg: dict, limits: list[dict]) -> dict:
                 errors.append(f"Telegram dashboard: {err}")
 
         if need_create_tg:
-            send_url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
-            send_payload = {
-                "chat_id": tg_chat_id,
-                "text": rendered["tg_html"],
-                "parse_mode": "HTML",
-                "disable_web_page_preview": True,
-                "disable_notification": True,
-            }
-            ok, err, resp_data, _ = _http_request_json(send_url, send_payload, method="POST")
+            ok, err, resp_data, _, eff_chat_id = _tg_api_call(
+                tg_token,
+                "sendMessage",
+                tg_chat_id,
+                {
+                    "text": rendered["tg_html"],
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                    "disable_notification": True,
+                },
+            )
             new_msg_id = ((resp_data or {}).get("result") or {}).get("message_id") if ok else None
             if ok and new_msg_id is not None:
                 pin_state["telegram_message_id"] = int(new_msg_id)
-                pin_state["telegram_chat_hash"] = tg_hash
-                pin_url = f"https://api.telegram.org/bot{tg_token}/pinChatMessage"
-                p_ok, p_err, _, _ = _http_request_json(
-                    pin_url,
-                    {"chat_id": tg_chat_id, "message_id": int(new_msg_id), "disable_notification": True},
-                    method="POST",
+                pin_state["telegram_chat_hash"] = _short_secret_hash(eff_chat_id)
+                pin_state["telegram_source_chat_hash"] = tg_src_hash
+                pin_state["telegram_pin_forbidden"] = False
+                p_ok, p_err, _, _, _ = _tg_api_call(
+                    tg_token,
+                    "pinChatMessage",
+                    eff_chat_id,
+                    {"message_id": int(new_msg_id), "disable_notification": True},
                 )
                 pinned_ok = bool(p_ok or "not_modified" in p_err.lower())
                 pin_state["telegram_pinned"] = pinned_ok
+                if (not pinned_ok) and "not enough rights" in p_err.lower():
+                    pin_state["telegram_pin_forbidden"] = True
                 channels_ok.append("Telegram")
                 actions["telegram"] = "created_and_pinned" if pinned_ok else "created"
             else:
@@ -1989,7 +2005,6 @@ def sync_pinned_dashboard(cfg: dict, limits: list[dict]) -> dict:
                     "title": rendered["title"][:250],
                     "description": rendered["discord_desc"][:4000],
                     "color": rendered["color"],
-                    "footer": {"text": rendered["discord_footer"][:200]},
                 }
             ],
         }
@@ -2029,85 +2044,62 @@ def sync_pinned_dashboard(cfg: dict, limits: list[dict]) -> dict:
 
 
 def _format_limit_alert_payload(lim: dict, kind: str, placed_count: int = 0) -> tuple[str, list[str], str, int]:
+    esc = html.escape
     dec = lim["decimals"]
     entry_s = f"{lim['entry']:.{dec}f}"
     sl_s = f"{lim['sl']:.{dec}f}"
     tp_val = lim.get("tp")
-    tp_s = f"{tp_val:.{dec}f}" if tp_val is not None else "15-bar Trailing"
-    price_s = f"{lim['price']:.{dec}f}"
-    tf_lbl = lim.get("timeframe", "4H")
-    strat_lbl = lim.get("strategy_label", tf_lbl)
-    aplus = " ⭐ A+" if lim.get("a_plus") else ""
-    corr = f" · Skupina: {lim['corr_group']}" if lim.get("corr_group") else ""
-    warnings = []
-    if lim.get("same_pair_conflict_with"):
-        warnings.append(
-            f"⚠️ SAME-PAIR ZÁMEK (C1): na {lim['key']} už máš označený setup ({', '.join(lim['same_pair_conflict_with'])}) – nezdvojuj 1D+4H!"
-        )
-    if lim.get("corr_conflict_with"):
-        warnings.append(
-            f"⚠️ POZOR KORELACE: už máš označený setup na {', '.join(lim['corr_conflict_with'])}!"
-        )
-    if placed_count >= MAX_CONCURRENT_POSITIONS and not lim.get("is_placed"):
-        warnings.append(
-            f"🛑 STROP AKTIVNÍCH POZIC ({placed_count}/{MAX_CONCURRENT_POSITIONS}): limit můžeš mít připravený, ale neotvírej víc než {MAX_CONCURRENT_POSITIONS} aktivní pozice současně!"
-        )
-    elif placed_count > 0:
-        corr += f" · Označeno: {placed_count}/{MAX_CONCURRENT_POSITIONS}"
+    tp_s = f"{tp_val:.{dec}f}" if tp_val is not None else "—"
 
     is_long = lim.get("direction") == "LONG"
+    side = "BUY" if is_long else "SELL"
+    star = " ⭐" if (lim.get("a_plus") and lim.get("mode") != "xau_donchian") else ""
     color = 0x10B981 if is_long else 0xF43F5E
 
     if lim.get("mode") == "xau_donchian":
-        if lim.get("donchian_state") == "active_trend":
-            title = f"🚀 XAUUSD 4H DONCHIAN 30/15 PRŮRAZ ({lim['direction']})"
-            action_hint = f"👉 4H svíčka zavřela za 30b kanálem! Otevři/zkontroluj pozici (Risk ${RECOMMENDED_RISK_USD}) a hlídej 15-bar Trailing Stop!"
-        else:
-            title = f"🎯 XAUUSD DONCHIAN 30/15 ČEKÁ NA 4H CLOSE PRŮRAZ ({lim['direction']})"
-            action_hint = "👉 Sleduj až ZAVŘENÍ 4H svíčky nad/pod 30-bar kanálem (nezadávej slepý STOP příkaz)."
-    elif kind == "new":
-        title = f"🆕 NOVÝ {tf_lbl} SETUP ({strat_lbl}): {lim['key']} {lim['order_type']}{aplus}"
-        action_hint = f"👉 Zkontroluj v grafu a zadej limit do MT5 (Risk ${RECOMMENDED_RISK_USD}, C1: max. {MAX_CONCURRENT_POSITIONS} aktivní pozice)."
-    else:
-        title = f"🔥 BLÍZKO LIMITU ({tf_lbl}): {lim['key']} {lim['order_type']}{aplus}"
-        action_hint = "👉 Cena se blíží k zóně – zkontroluj, že limit sedí v MT5."
-        color = 0xF59E0B
+        title = f"{lim['key']} {lim['direction']}"
+        plain_lines = [
+            f"Entry: `{entry_s}`",
+            f"SL: `{sl_s}`",
+        ]
+        tg_lines = [
+            f"<b>{esc(title)}</b>",
+            f"Entry: <code>{esc(entry_s)}</code>",
+            f"SL: <code>{esc(sl_s)}</code>",
+        ]
+        return title, plain_lines, "\n".join(tg_lines), color
 
-    esc = html.escape
-    exp_txt = f" · Platí do {lim['expires_at']} (zbývá {lim['days_left']:.0f} d.)" if lim.get("expires_at") else ""
-    tp_line_plain = (
-        f"**Výstup:** `15-bar Trailing Stop` (aktuálně `{lim.get('trailing_sl', sl_s)}` · bez pevného TP)"
-        if lim.get("mode") == "xau_donchian"
-        else f"**Take Profit (1:2R):** `{tp_s}`"
-    )
-    tp_line_tg = (
-        f"Výstup: <code>15-bar Trailing</code> (aktuálně <code>{esc(str(lim.get('trailing_sl', sl_s)))}</code>)"
-        if lim.get("mode") == "xau_donchian"
-        else f"TP (1:2R): <code>{esc(tp_s)}</code>"
-    )
+    if kind == "new":
+        title = f"🆕 {lim['key']} {side}{star}"
+        plain_lines = [
+            f"Entry: `{entry_s}`",
+            f"SL: `{sl_s}`",
+            f"TP (1:2R): `{tp_s}`",
+        ]
+        tg_lines = [
+            f"<b>{esc(title)}</b>",
+            f"Entry: <code>{esc(entry_s)}</code>",
+            f"SL: <code>{esc(sl_s)}</code>",
+            f"TP (1:2R): <code>{esc(tp_s)}</code>",
+        ]
+        return title, plain_lines, "\n".join(tg_lines), color
 
+    # kind == "near"
+    color = 0xF59E0B
+    title = f"🔥 NEAR LIMIT: {lim['key']} {side}{star}"
     plain_lines = [
-        f"**Strategie:** `{strat_lbl}` · **Aktuální cena:** `{price_s}` (vzdál. **{lim['distance']} {lim['unit']}** · {lim['distance_atr']}× {tf_lbl} ATR)",
-        f"**Entry ({lim['order_type']}):** `{entry_s}`",
-        f"**Stop Loss (SL {lim['sl_buffer_pct']}%):** `{sl_s}` (riziko {lim['risk_size']} {lim['unit']})",
-        tp_line_plain,
-        f"**Vznik:** {lim['created_at']}{exp_txt}{corr}",
+        f"Entry: `{entry_s}`",
+        f"SL: `{sl_s}`",
+        f"TP (1:2R): `{tp_s}`",
+        "Price approaching zone",
     ]
-    plain_lines.extend(warnings)
-    plain_lines.append(action_hint)
-
     tg_lines = [
         f"<b>{esc(title)}</b>",
-        f"Cena: <code>{esc(price_s)}</code> (<b>{esc(str(lim['distance']))} {esc(str(lim['unit']))}</b> · {esc(str(lim['distance_atr']))}× {esc(str(tf_lbl))} ATR)",
         f"Entry: <code>{esc(entry_s)}</code>",
-        f"SL ({esc(str(lim['sl_buffer_pct']))}%): <code>{esc(sl_s)}</code> ({esc(str(lim['risk_size']))} {esc(str(lim['unit']))})",
-        tp_line_tg,
-        f"Vznik: {esc(str(lim['created_at']))}{esc(exp_txt)}{esc(corr)}",
+        f"SL: <code>{esc(sl_s)}</code>",
+        f"TP (1:2R): <code>{esc(tp_s)}</code>",
+        "Price approaching zone",
     ]
-    for w in warnings:
-        tg_lines.append(f"<b>{esc(w)}</b>")
-    tg_lines.append(esc(action_hint))
-
     return title, plain_lines, "\n".join(tg_lines), color
 
 
@@ -2689,41 +2681,38 @@ def _sync_limits_and_alerts_impl(
             dec = int(item.get("decimals", 2) or 2)
             prev_s = f"{float(item['prev_trailing_sl']):.{dec}f}"
             new_s = f"{float(item['trailing_sl']):.{dec}f}"
-            entry_s = f"{float(item['entry']):.{dec}f}"
-            price_s = f"{float(item['price']):.{dec}f}"
-            delta = abs(float(item["trailing_sl"]) - float(item["prev_trailing_sl"]))
             open_r = float(item.get("open_r", 0.0) or 0.0)
             direction = item.get("direction", "")
-            arrow = "📈" if direction == "LONG" else "📉"
-            title = f"{arrow} POSUŇ TRAILING SL NA {item.get('key', 'XAUUSD')} ({direction}): {prev_s} → {new_s}"
+            title = f"{item.get('key', 'XAUUSD')} {direction}:"
             plain = [
-                f"**Aktivní trend:** `{direction}` z `{item.get('created_at', '—')}` · Entry `{entry_s}` · Cena `{price_s}` (**{open_r:+.1f}R**)",
-                f"**Starý SL:** `{prev_s}` → **Nový 15-bar Trailing SL:** `{new_s}` (+{delta:.1f} b. do zisku)",
-                f"👉 Otevři MT5 a posuň Stop Loss na `{new_s}` (vždy jen směrem do zisku, bez pevného TP).",
+                "Move SL",
+                f"`{prev_s}` → `{new_s}`",
+                f"*{open_r:+.1f}R*",
             ]
             tg_html = (
                 f"<b>{esc(title)}</b>\n"
-                f"Entry: <code>{esc(entry_s)}</code> · Cena: <code>{esc(price_s)}</code> (<b>{open_r:+.1f}R</b>)\n"
-                f"Starý SL: <code>{esc(prev_s)}</code> → Nový SL: <code>{esc(new_s)}</code> (+{delta:.1f} b.)\n"
-                f"👉 Otevři MT5 a posuň Stop Loss na <code>{esc(new_s)}</code>."
+                f"Move SL\n"
+                f"<code>{esc(prev_s)}</code> → <code>{esc(new_s)}</code>\n"
+                f"<i>{open_r:+.1f}R</i>"
             )
             col = 0x10B981
         elif kind == "expired":
             dec = int(item.get("decimals", 5) or 5)
             e_txt = f"{float(item['entry']):.{dec}f}" if item.get("entry") is not None else "—"
             sl_txt = f"{float(item['sl']):.{dec}f}" if item.get("sl") is not None else "—"
-            max_d = item.get("max_age_days") or (MAX_ZONE_AGE_DAYS_1D if item.get("timeframe") == "1D" else MAX_ZONE_AGE_DAYS_4H)
-            tf_lbl = item.get("timeframe", "4H")
-            created_txt = str(item.get("created_at", "—"))
-            title = f"⏰ LIMIT VYPRŠEL ({max_d} DNŮ): {item.get('key', '')} {item.get('order_type', '')}"
+            title = f"{item.get('key', '')} {item.get('order_type', '')}".strip()
             plain = [
-                f"{tf_lbl} zóna z `{created_txt}` překročila životnost **{max_d} dnů** (Entry `{e_txt}` · SL `{sl_txt}`).",
-                "👉 Zruš čekající limit v MT5 / TradingView.",
+                f"Entry: `{e_txt}`",
+                f"SL: `{sl_txt}`",
+                "Delete Limit",
+                "Too old",
             ]
             tg_html = (
                 f"<b>{esc(title)}</b>\n"
-                f"Vznik: {esc(created_txt)} · Entry: <code>{esc(e_txt)}</code> · SL: <code>{esc(sl_txt)}</code>\n"
-                f"Zóna překročila limit <b>{esc(str(max_d))} dnů</b> – smaž čekající limit v MT5 / TradingView!"
+                f"Entry: <code>{esc(e_txt)}</code>\n"
+                f"SL: <code>{esc(sl_txt)}</code>\n"
+                f"Delete Limit\n"
+                f"Too old"
             )
             col = 0xEF4444
         else:
@@ -2732,27 +2721,23 @@ def _sync_limits_and_alerts_impl(
             sl_txt = f"{float(item['sl']):.{dec}f}" if item.get("sl") is not None else "—"
             is_dc = item.get("mode") == "xau_donchian"
             if is_dc:
-                title = "🏁 XAUUSD DONCHIAN 30/15 VÝSTUP (TRAILING STOP)"
-                plain = [
-                    f"Aktivní trendový obchod z `{item.get('created_at', '—')}` (Entry `{e_txt}`) zasáhl 15-bar Trailing Stop (`{sl_txt}`).",
-                    "👉 Zkontroluj uzavření pozice v MT5 a čekej na další 30-bar průraz.",
-                ]
-                tg_html = (
-                    f"<b>{esc(title)}</b>\n"
-                    f"Entry: <code>{esc(e_txt)}</code> · Trailing SL: <code>{esc(sl_txt)}</code>\n"
-                    f"Zasažen 15-bar Trailing Stop – zkontroluj uzavření v MT5."
-                )
+                title = str(item.get("key") or "XAUUSD")
+                plain = ["STOP HIT"]
+                tg_html = f"<b>{esc(title)}</b>\nSTOP HIT"
             else:
-                tf_lbl = item.get("timeframe", "4H")
-                title = f"⚠️ {tf_lbl} ZÓNA UŽ NEPLATÍ: {item.get('key', '')} {item.get('order_type', '')}"
+                title = f"{item.get('key', '')} {item.get('order_type', '')}".strip()
                 plain = [
-                    f"{tf_lbl} zóna na Entry `{e_txt}` (SL `{sl_txt}`) už není mezi čerstvými zónami ve směru 1D.",
-                    "👉 Zkontroluj v MT5 / TradingView: pokud se limit nevyplnil, raději ho smaž.",
+                    f"Entry: `{e_txt}`",
+                    f"SL: `{sl_txt}`",
+                    "Delete Limit",
+                    "No longer tradable",
                 ]
                 tg_html = (
                     f"<b>{esc(title)}</b>\n"
-                    f"Entry: <code>{esc(e_txt)}</code> · SL: <code>{esc(sl_txt)}</code>\n"
-                    f"Zóna přestala platit (vyplněno / mitigováno / otočený 1D trend). Zkontroluj v MT5!"
+                    f"Entry: <code>{esc(e_txt)}</code>\n"
+                    f"SL: <code>{esc(sl_txt)}</code>\n"
+                    f"Delete Limit\n"
+                    f"No longer tradable"
                 )
             col = 0xF59E0B
 

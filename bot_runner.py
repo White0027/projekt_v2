@@ -102,37 +102,11 @@ def run_once() -> int:
         pin_dashboard = _env_bool("PIN_DASHBOARD", True)
         had_error = False
 
-        # Při prvním spuštění nové strategie P4 poslat 1 čisté úvodní shrnutí bez salvy starých zón
-        if (not was_initialized) and has_channel and (not dry_run):
-            esc = html.escape
-            top_lines = [
-                f"• **{l['key']} [{l.get('strategy_label', '')}] {l['order_type']}**: Entry `{l['entry']}` · SL `{l['sl']}`"
-                + (f" · TP `{l['tp']}`" if l.get("tp") is not None else " · 15-bar Trailing")
-                + f" ({l['distance']} {l['unit']})"
-                for l in limits[:6]
-            ]
-            if not top_lines:
-                top_lines = ["• Momentálně žádný čerstvý setup ve směru 1D EMA200."]
-            title = f"🤖 24/7 Market Bot P4 Hybrid (C1) je online ({main.STRATEGY_VERSION})"
-            plain = [
-                "Strategie **P4 Aktivní 4H + 1D Hybrid (C1)** (20 FX 1D S&D + 7 FX 4H FVG+BOS + XAU 4H Donchian 30/15 + US100 4H Vol 1.2× S&D).",
-                f"FTMO $10k Risk Guard (C1): **${main.RECOMMENDED_RISK_USD} (0,5 %)** · **Max. {main.MAX_CONCURRENT_POSITIONS} aktivní pozice** · Same-pair zámek (1D/4H) · Kor. zámek OFF.",
-                f"Aktuálně sleduji **{len(limits)}** setupů ({c_4h}× 4H, {c_1d}× 1D) – nejbližší:",
-                *top_lines,
-                "📌 Kompletní seřazený přehled najdeš v **připnuté zprávě** (tiše se aktualizuje při každé kontrole).",
-            ]
-            tg_top = "\n".join(
-                f"• <b>{esc(str(l['key']))} [{esc(str(l.get('strategy_label', '')))}] {esc(str(l['order_type']))}</b>: "
-                f"<code>{esc(str(l['entry']))}</code> (SL <code>{esc(str(l['sl']))}</code>)"
-                for l in limits[:6]
-            ) or "• Momentálně žádný čerstvý setup."
-            tg_html = (
-                f"<b>{esc(title)}</b>\n"
-                f"Risk Guard (C1): <code>${main.RECOMMENDED_RISK_USD}</code> (0,5 %) · Max <b>{main.MAX_CONCURRENT_POSITIONS} aktivní pozice</b> · Same-pair zámek\n"
-                f"Sleduji <b>{len(limits)}</b> setupů ({c_4h}× 4H, {c_1d}× 1D):\n"
-                f"{tg_top}\n"
-                f"📌 Kompletní seřazený přehled je v <b>připnuté zprávě nahoře v chatu</b>."
-            )
+        # Při prvním spuštění nové strategie bez připnutého přehledu poslat krátké potvrzení
+        if (not was_initialized) and (not pin_dashboard) and has_channel and (not dry_run):
+            title = "Market Bot Online"
+            plain = [f"Tracking `{len(limits)}` active setups."]
+            tg_html = f"<b>Market Bot Online</b>\nTracking <code>{len(limits)}</code> active setups."
             init_res = main.dispatch_alert(cfg, "init", title, plain, tg_html, color=0x10B981)
             print("Úvodní potvrzení odesláno:", init_res.get("channels"), "Chyby:", init_res.get("errors"))
             if (not init_res.get("channels")) or init_res.get("errors"):
