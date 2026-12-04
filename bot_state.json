@@ -13,11 +13,11 @@
       "strategy_label": "4H Donchian 30/15",
       "order_type": "ČEKÁ SHORT (30b Close)",
       "entry": 3570.62,
-      "sl": 3664.43,
-      "trailing_sl": 3777.95,
+      "sl": 3663.67,
+      "trailing_sl": 3796.53,
       "tp": null,
       "decimals": 2,
-      "created_at": "2026-12-04 14:00",
+      "created_at": "2026-12-04 18:00",
       "expires_at": null,
       "max_age_days": null
     },
@@ -343,6 +343,25 @@
       "created_at": "2026-12-04 10:00",
       "expires_at": "2027-01-23",
       "max_age_days": 50
+    },
+    "EURAUD|1D|DEMAND|2026-11-05|1.60574": {
+      "first_seen": "2026-12-04 22:01:36",
+      "acked": false,
+      "new_alert_sent": true,
+      "last_notified_trailing_sl": null,
+      "key": "EURAUD",
+      "mode": "fx_1d_sd",
+      "timeframe": "1D",
+      "strategy_label": "1D S&D",
+      "order_type": "BUY LIMIT",
+      "entry": 1.60574,
+      "sl": 1.59694,
+      "trailing_sl": null,
+      "tp": 1.62334,
+      "decimals": 5,
+      "created_at": "2026-11-05",
+      "expires_at": "2027-05-04",
+      "max_age_days": 180
     }
   },
   "placed_zones": {},
@@ -356,17 +375,26 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "04.12.2026 22:46",
+    "updated_at": "04.12.2026 23:01",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-04 21:46:34",
-  "last_alert": "2026-12-04 21:03:43",
+  "last_check": "2026-12-04 22:01:36",
+  "last_alert": "2026-12-04 22:01:36",
   "last_error": null,
   "history": [
+    {
+      "ts": "2026-12-04 22:01:36",
+      "type": "new",
+      "title": "🆕 EURAUD BUY",
+      "channels": [
+        "Discord",
+        "Telegram"
+      ]
+    },
     {
       "ts": "2026-12-04 21:03:43",
       "type": "near",
