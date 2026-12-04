@@ -13,11 +13,11 @@
       "strategy_label": "4H Donchian 30/15",
       "order_type": "ČEKÁ SHORT (30b Close)",
       "entry": 3570.62,
-      "sl": 3655.37,
+      "sl": 3661.34,
       "trailing_sl": 3777.95,
       "tp": null,
       "decimals": 2,
-      "created_at": "2026-12-04 06:00",
+      "created_at": "2026-12-04 10:00",
       "expires_at": null,
       "max_age_days": null
     },
@@ -39,25 +39,6 @@
       "created_at": "2026-12-01",
       "expires_at": "2027-05-30",
       "max_age_days": 180
-    },
-    "GBPUSD|4H_FB|SUPPLY|2026-12-03 02:00|1.29987": {
-      "first_seen": "2026-12-04 08:10:34",
-      "acked": true,
-      "new_alert_sent": true,
-      "last_notified_trailing_sl": null,
-      "key": "GBPUSD",
-      "mode": "fx_4h_fb",
-      "timeframe": "4H",
-      "strategy_label": "4H FVG+BOS",
-      "order_type": "SELL LIMIT",
-      "entry": 1.29987,
-      "sl": 1.30353,
-      "trailing_sl": null,
-      "tp": 1.29255,
-      "decimals": 5,
-      "created_at": "2026-12-03 02:00",
-      "expires_at": "2027-01-22",
-      "max_age_days": 50
     },
     "EURNZD|1D|DEMAND|2026-10-28|1.97240": {
       "first_seen": "2026-12-04 08:10:34",
@@ -324,19 +305,62 @@
       "created_at": "2026-10-28 01:00",
       "expires_at": "2026-12-17",
       "max_age_days": 50
+    },
+    "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611": {
+      "first_seen": "2026-12-04 14:03:44",
+      "acked": false,
+      "new_alert_sent": true,
+      "last_notified_trailing_sl": null,
+      "key": "GBPUSD",
+      "mode": "fx_4h_fb",
+      "timeframe": "4H",
+      "strategy_label": "4H FVG+BOS",
+      "order_type": "SELL LIMIT",
+      "entry": 1.32611,
+      "sl": 1.32865,
+      "trailing_sl": null,
+      "tp": 1.32103,
+      "decimals": 5,
+      "created_at": "2026-11-12 14:00",
+      "expires_at": "2027-01-01",
+      "max_age_days": 50
     }
   },
   "placed_zones": {},
   "near_notified": [],
-  "invalidated_notified": [],
+  "invalidated_notified": [
+    "GBPUSD|4H_FB|SUPPLY|2026-12-03 02:00|1.29987"
+  ],
   "expired_notified": [],
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "04.12.2026 14:33 CET"
+    "updated_at": "04.12.2026 15:03 CET",
+    "telegram_message_id": 5,
+    "telegram_chat_hash": "9178b3e57d78d20b",
+    "telegram_pinned": false
   },
-  "last_check": "2026-12-04 13:33:40",
-  "last_alert": null,
+  "last_check": "2026-12-04 14:03:44",
+  "last_alert": "2026-12-04 14:03:44",
   "last_error": null,
-  "history": []
+  "history": [
+    {
+      "ts": "2026-12-04 14:03:44",
+      "type": "new",
+      "title": "🆕 NOVÝ 4H SETUP (4H FVG+BOS): GBPUSD SELL LIMIT ⭐ A+",
+      "channels": [
+        "Discord",
+        "Telegram"
+      ]
+    },
+    {
+      "ts": "2026-12-04 14:03:44",
+      "type": "invalidated",
+      "title": "⚠️ 4H ZÓNA UŽ NEPLATÍ: GBPUSD SELL LIMIT",
+      "channels": [
+        "Discord",
+        "Telegram"
+      ]
+    }
+  ]
 }
