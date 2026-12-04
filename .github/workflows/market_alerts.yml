@@ -41,7 +41,7 @@ jobs:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          NOTIFY_NEAR_ZONE: "false"
+          NOTIFY_NEAR_ZONE: "true"
         run: python bot_runner.py
 
       # Uloží bot_state.json i při částečné chybě doručení, aby se už odeslané alerty neposílaly znovu
