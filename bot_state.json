@@ -1,0 +1,13 @@
+{
+  "initialized": false,
+  "strategy_version": "P4_v2_NY",
+  "known_zones": {},
+  "placed_zones": {},
+  "near_notified": [],
+  "invalidated_notified": [],
+  "expired_notified": [],
+  "last_check": null,
+  "last_alert": null,
+  "last_error": null,
+  "history": []
+}

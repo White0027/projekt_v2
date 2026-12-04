@@ -1,0 +1,1727 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Local Market Toolset</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen p-5 font-sans">
+  <div class="max-w-7xl mx-auto space-y-5">
+
+    <!-- Horní ovládací lišta -->
+    <div class="flex flex-wrap items-end gap-3 bg-slate-900 p-4 rounded-xl border border-slate-800">
+      <div class="w-64">
+        <label class="block text-xs text-slate-400 mb-1">Vyber instrument (P4 Hybrid · 23 trhů)</label>
+        <select id="instrumentSelect" onchange="onInstrumentChange()"
+          class="bg-slate-800 border border-slate-700 rounded-lg px-3 py-2 text-white w-full font-semibold focus:outline-none focus:border-sky-500">
+          <optgroup label="MOJE · 4H FVG+BOS + 1D S&amp;D (7 párů)">
+            <option value="EURCAD">EURCAD ★ 4H+1D</option>
+            <option value="EURCHF">EURCHF ★ 4H+1D</option>
+            <option value="EURJPY">EURJPY ★ 4H+1D</option>
+            <option value="GBPCHF">GBPCHF ★ 4H+1D</option>
+            <option value="GBPJPY">GBPJPY ★ 4H+1D</option>
+            <option value="GBPUSD" selected>GBPUSD ★ 4H+1D</option>
+            <option value="NZDUSD">NZDUSD ★ 4H+1D</option>
+          </optgroup>
+          <optgroup label="MOJE · 1D Daily S&amp;D (13 párů)">
+            <option value="AUDCAD">AUDCAD (1D)</option>
+            <option value="AUDJPY">AUDJPY (1D)</option>
+            <option value="AUDUSD">AUDUSD (1D)</option>
+            <option value="CADJPY">CADJPY (1D)</option>
+            <option value="EURAUD">EURAUD (1D)</option>
+            <option value="EURGBP">EURGBP (1D)</option>
+            <option value="EURNZD">EURNZD (1D)</option>
+            <option value="EURUSD">EURUSD (1D)</option>
+            <option value="GBPAUD">GBPAUD (1D)</option>
+            <option value="GBPCAD">GBPCAD (1D)</option>
+            <option value="USDCAD">USDCAD (1D)</option>
+            <option value="USDCHF">USDCHF (1D)</option>
+            <option value="USDJPY">USDJPY (1D)</option>
+          </optgroup>
+          <optgroup label="TOFÍK · Zlato, Nasdaq, BTC">
+            <option value="XAUUSD">XAUUSD · 4H Donchian 30/15</option>
+            <option value="US100.CASH">US100.CASH · 4H Vol S&amp;D</option>
+            <option value="BTCUSD">BTCUSD · Manuální</option>
+          </optgroup>
+        </select>
+      </div>
+
+      <!-- DXY Kompas – zobrazuje se POUZE pro TOFÍK watchlist (BTC, US100, XAU) -->
+      <div id="dxyTopBadge" class="hidden px-3 py-2 rounded-lg border border-purple-700/60 bg-purple-950/40 text-xs font-mono text-purple-200"></div>
+
+      <!-- Živý odpočet do nejbližší High / Medium zprávy -->
+      <button id="newsCountdownBtn" onclick="openCalendarSection()"
+        class="hidden px-3 py-2 rounded-lg border text-xs font-medium transition hover:brightness-110 text-left">
+      </button>
+
+      <button onclick="refreshAll()"
+        class="bg-sky-600 hover:bg-sky-500 text-white font-semibold px-5 py-2 rounded-lg transition text-sm">
+        Obnovit data
+      </button>
+      <span id="status" class="text-xs text-slate-400 ml-auto"></span>
+    </div>
+
+    <!-- Navigace mezi 3 hlavními moduly -->
+    <div class="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
+      <button onclick="switchTab('projection')" id="tab-projection" class="tab-btn px-4 py-2 rounded-lg text-sm font-semibold bg-sky-600 text-white">1. Graf &amp; Limit Setup</button>
+      <button onclick="switchTab('limits')" id="tab-limits" class="tab-btn px-4 py-2 rounded-lg text-sm font-semibold bg-slate-800 text-amber-300 hover:bg-slate-700 inline-flex items-center gap-2">
+        <span>2. Aktivní Limity</span>
+        <span id="limitsNewBadge" class="hidden px-1.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500 text-slate-950"></span>
+      </button>
+      <button onclick="switchTab('forex')" id="tab-forex" class="tab-btn px-4 py-2 rounded-lg text-sm font-semibold bg-slate-800 text-emerald-300 hover:bg-slate-700">3. Seance &amp; Kalendář</button>
+    </div>
+
+    <!-- ZÁLOŽKA 1: VIZUÁLNÍ STRATEGICKÝ GRAF + TRADINGVIEW + PROJEKCE -->
+    <div id="panel-projection" class="tab-panel space-y-5">
+      <div id="corrWarningBanner" class="hidden px-4 py-3 rounded-xl border text-sm"></div>
+
+      <!-- INTERAKTIVNÍ STRATEGICKÝ GRAF -->
+      <div class="bg-slate-900 p-4 rounded-xl border border-slate-800 space-y-3">
+        <!-- Ovládací lišta grafu -->
+        <div class="flex flex-wrap justify-between items-center gap-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 id="strategyChartTitle" class="text-base font-semibold text-sky-400">Strategický graf &amp; Setup</h2>
+            <span id="strategyModeBadge" class="px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-800 text-slate-300"></span>
+            <span id="aPlusBadge" class="hidden px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/25 border border-amber-400/70 text-amber-200">⭐ A+ Konfluence (D1 + 4H TL)</span>
+          </div>
+
+          <!-- Přepínače TF, směru, SL bufferu a vrstev -->
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <div class="flex gap-1 bg-slate-800/80 p-0.5 rounded-lg">
+              <button onclick="setStrategyTf('4h')" id="stf-4h" class="stf-btn px-2.5 py-1 rounded-md bg-sky-600 text-white font-semibold">4H</button>
+              <button onclick="setStrategyTf('1d')" id="stf-1d" class="stf-btn px-2.5 py-1 rounded-md text-slate-300 hover:text-white font-semibold">1D</button>
+            </div>
+
+            <div id="sdControlsWrap" class="flex flex-wrap items-center gap-2">
+              <div class="flex gap-1 bg-slate-800/80 p-0.5 rounded-lg">
+                <button onclick="setSetupSide('long')" id="side-long" class="side-btn px-2.5 py-1 rounded-md text-emerald-300 hover:bg-slate-700 font-semibold">LONG</button>
+                <button onclick="setSetupSide('short')" id="side-short" class="side-btn px-2.5 py-1 rounded-md text-rose-300 hover:bg-slate-700 font-semibold">SHORT</button>
+                <button onclick="setSetupSide('none')" id="side-none" class="side-btn px-2.5 py-1 rounded-md text-slate-300 hover:bg-slate-700 font-semibold">Jen zóny</button>
+              </div>
+
+              <div class="flex items-center gap-1 bg-slate-800/80 p-0.5 rounded-lg" title="SL buffer za Distal hranou zóny">
+                <span class="text-[11px] text-slate-400 pl-1.5">SL:</span>
+                <button onclick="setSlBuffer(0)" id="slb-0" class="slb-btn px-2 py-1 rounded-md bg-sky-600 text-white font-mono font-semibold">0%</button>
+                <button onclick="setSlBuffer(10)" id="slb-10" class="slb-btn px-2 py-1 rounded-md text-slate-300 hover:text-white font-mono font-semibold">+10%</button>
+                <button onclick="setSlBuffer(20)" id="slb-20" class="slb-btn px-2 py-1 rounded-md text-slate-300 hover:text-white font-mono font-semibold">+20%</button>
+                <button onclick="setSlBuffer(30)" id="slb-30" class="slb-btn px-2 py-1 rounded-md text-slate-300 hover:text-white font-mono font-semibold">+30%</button>
+              </div>
+            </div>
+
+            <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800/70 border border-slate-700/70 cursor-pointer select-none">
+              <input id="chkLiquidity" type="checkbox" checked onchange="renderStrategyChart()" class="accent-amber-400" />
+              <span class="text-slate-300">Likvidita</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800/70 border border-slate-700/70 cursor-pointer select-none">
+              <input id="chkTrendline" type="checkbox" checked onchange="renderStrategyChart()" class="accent-sky-400" />
+              <span class="text-slate-300">Tori TL</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Kompaktní 1řádková TOFÍK lišta (VÝHRADNĚ pro BTCUSD, US100.CASH a XAUUSD) -->
+        <div id="tofikStrip" class="hidden px-3 py-2 rounded-lg border border-purple-700/60 bg-purple-950/35 text-xs flex flex-wrap items-center gap-x-4 gap-y-1"></div>
+
+        <!-- Hlavní strategický graf -->
+        <div id="strategyChart" class="w-full h-[580px] rounded-lg overflow-hidden"></div>
+
+        <!-- 1řádkový Order Ticket -->
+        <div id="orderBar" class="p-3 rounded-lg bg-slate-800/60 border border-slate-700/70 flex flex-wrap items-center justify-between gap-3 text-xs"></div>
+      </div>
+    </div>
+
+    <!-- ZÁLOŽKA 2: AKTIVNÍ LIMITY & ALERTY NA TELEFON -->
+    <div id="panel-limits" class="tab-panel hidden space-y-5">
+      <!-- Horní přehledové karty -->
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="bg-slate-900 p-4 rounded-xl border border-slate-800">
+          <div class="text-xs text-slate-400">Aktivní P4 setupy (4H / 1D)</div>
+          <div id="limStatTotal" class="text-2xl font-bold font-mono text-white mt-1">–</div>
+        </div>
+        <div class="bg-slate-900 p-4 rounded-xl border border-amber-700/50">
+          <div class="text-xs text-amber-300">🆕 Nové k zadání do MT5/TV</div>
+          <div id="limStatNew" class="text-2xl font-bold font-mono text-amber-300 mt-1">–</div>
+        </div>
+        <div class="bg-slate-900 p-4 rounded-xl border border-emerald-800/50">
+          <div class="text-xs text-emerald-300">🔥 Blízko vstupu</div>
+          <div id="limStatNear" class="text-2xl font-bold font-mono text-emerald-400 mt-1">–</div>
+        </div>
+        <div id="limStatPlacedCard" class="bg-slate-900 p-4 rounded-xl border border-sky-800/50">
+          <div id="limStatPlacedLabel" class="text-xs text-sky-300">✅ Aktivní / označené (max. 4)</div>
+          <div id="limStatPlaced" class="text-2xl font-bold font-mono text-sky-400 mt-1">–</div>
+        </div>
+      </div>
+
+      <!-- Varování na dříve zadané limity, které už neplatí -->
+      <div id="stalePlacedBox" class="hidden bg-amber-950/40 border border-amber-600/70 p-4 rounded-xl space-y-2">
+        <div class="flex flex-wrap justify-between items-center gap-2">
+          <div class="text-sm font-semibold text-amber-200">⚠️ Zkontroluj v MT5 / TradingView – tyto dříve zadané zóny už nejsou aktivní (vyplnily se, mitigovaly, nebo se otočil 1D trend):</div>
+        </div>
+        <div id="stalePlacedList" class="space-y-1.5 text-xs"></div>
+      </div>
+
+      <!-- Tabulka všech aktivních limitů -->
+      <div class="bg-slate-900 p-5 rounded-xl border border-slate-800 space-y-3">
+        <div class="flex flex-wrap justify-between items-center gap-3">
+          <div>
+            <h2 class="text-lg font-semibold text-amber-300">P4 Aktivní 4H + 1D Hybrid (seřazeno od nejbližší ceny)</h2>
+            <p class="text-xs text-slate-400">Dukascopy Spot (FTMO/OANDA NY-Close 23:00) · 20 FX 1D S&amp;D (SL 0 %, 180 d.) + 7 FX 4H FVG+BOS (SL 0 %, 50 d.) + XAU 4H Donchian 30/15 + US100 4H Vol 1.2× S&amp;D (SL +20 %) · <strong>C1 Risk Guard:</strong> $50 · Max. 4 aktivní pozice · Same-pair zámek (1D/4H) · Kor. zámek OFF</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <div class="inline-flex rounded-lg bg-slate-800 p-0.5">
+              <button onclick="setLimitsFilter('all')" id="lf-all" class="lf-btn px-2.5 py-1 rounded-md bg-sky-600 text-white font-semibold">Vše P4</button>
+              <button onclick="setLimitsFilter('4h')" id="lf-4h" class="lf-btn px-2.5 py-1 rounded-md text-slate-300 hover:text-white font-semibold">Jen 4H</button>
+              <button onclick="setLimitsFilter('1d')" id="lf-1d" class="lf-btn px-2.5 py-1 rounded-md text-slate-300 hover:text-white font-semibold">Jen 1D</button>
+              <button onclick="setLimitsFilter('unplaced')" id="lf-unplaced" class="lf-btn px-2.5 py-1 rounded-md text-slate-300 hover:text-white font-semibold">Nezadané</button>
+            </div>
+            <button onclick="ackAllNewLimits()" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold transition">
+              Označit nové jako viděné
+            </button>
+            <button onclick="loadLimits(true)" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold transition">
+              Zkontrolovat zóny
+            </button>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto">
+          <table class="w-full text-sm text-left text-slate-300">
+            <thead class="text-xs uppercase bg-slate-800 text-slate-400">
+              <tr>
+                <th class="px-3 py-2.5">Trh, Strategie &amp; Směr</th>
+                <th class="px-3 py-2.5">Cena → Vstup (vzdálenost)</th>
+                <th class="px-3 py-2.5">Příkaz MT5 / TV (klik = kopírovat)</th>
+                <th class="px-3 py-2.5">Vznik &amp; Platnost</th>
+                <th class="px-3 py-2.5 text-right">Stav &amp; Akce</th>
+              </tr>
+            </thead>
+            <tbody id="limitsBody" class="divide-y divide-slate-800">
+              <tr><td colspan="5" class="px-3 py-6 text-center text-slate-400">Načítám aktivní P4 setupy (22 trhů Dukascopy)...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Panel: Automatické upozornění na telefon (Discord / Telegram Bot) -->
+      <div class="bg-slate-900 p-5 rounded-xl border border-slate-800 space-y-4">
+        <div class="flex flex-wrap justify-between items-center gap-3 border-b border-slate-800 pb-3">
+          <div>
+            <h2 class="text-lg font-semibold text-sky-400">📱 Upozornění na telefon (Discord / Telegram Bot)</h2>
+            <p class="text-xs text-slate-400">Hlídač běží na pozadí v lokální aplikaci a pošle push notifikaci, jakmile vznikne nový P4 setup (4H / 1D), posune se Trailing SL nebo zóna přestane platit. <strong class="text-amber-300/90">Pozn.:</strong> pokud ti už běží 24/7 GitHub Actions bot, nech lokální hlídání vypnuté, ať ti alerty nechodí dvakrát.</p>
+          </div>
+          <div id="alertsLiveStatus" class="text-xs font-mono px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300">Načítám stav...</div>
+        </div>
+
+        <!-- Hlavní přepínače hlídače -->
+        <div class="flex flex-wrap items-center gap-x-5 gap-y-2.5 text-xs bg-slate-800/40 p-3 rounded-lg border border-slate-800">
+          <label class="inline-flex items-center gap-2 cursor-pointer font-semibold text-white">
+            <input id="cfgEnabled" type="checkbox" class="accent-emerald-500 w-4 h-4" />
+            <span>Zapnout automatické hlídání na pozadí</span>
+          </label>
+
+          <label class="inline-flex items-center gap-2 text-slate-300">
+            <span>Kontrola každých</span>
+            <select id="cfgInterval" class="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white font-mono">
+              <option value="5">5 min</option>
+              <option value="15" selected>15 min</option>
+              <option value="30">30 min</option>
+              <option value="60">60 min</option>
+            </select>
+          </label>
+
+          <label class="inline-flex items-center gap-1.5 cursor-pointer text-slate-300">
+            <input id="cfgNotifyNew" type="checkbox" checked class="accent-amber-400" />
+            <span>🆕 Nový setup / průraz</span>
+          </label>
+
+          <label class="inline-flex items-center gap-1.5 cursor-pointer text-slate-400">
+            <input id="cfgNotifyNear" type="checkbox" class="accent-emerald-400" />
+            <span>🔥 Cena blízko (&le; 0.8× ATR)</span>
+          </label>
+
+          <label class="inline-flex items-center gap-1.5 cursor-pointer text-slate-300">
+            <input id="cfgNotifyExp" type="checkbox" checked class="accent-rose-500" />
+            <span>⏰ Limit vypršel (50/180 d.)</span>
+          </label>
+
+          <label class="inline-flex items-center gap-1.5 cursor-pointer text-slate-300">
+            <input id="cfgNotifyInv" type="checkbox" checked class="accent-rose-400" />
+            <span>⚠️ Zóna neplatí / Trailing výstup</span>
+          </label>
+        </div>
+
+        <!-- 2 karty: Discord + Telegram -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <!-- Discord Webhook -->
+          <div class="bg-slate-800/40 p-4 rounded-xl border border-slate-800 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-indigo-300 text-sm">Discord Webhook (nejrychlejší – 30 s)</span>
+              <span class="text-[11px] px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300">Doporučeno</span>
+            </div>
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Discord Webhook URL</label>
+              <input id="cfgDiscordUrl" type="password" placeholder="https://discord.com/api/webhooks/..."
+                class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-indigo-500" />
+            </div>
+            <div class="text-[11px] text-slate-400 leading-relaxed">
+              <span class="text-slate-300 font-semibold">Jak nastavit:</span> Vytvoř si v Discordu vlastní soukromý server → klikni na kolečko u textového kanálu → <em>Integrace → Webhooky → Nový webhook → Kopírovat URL</em> → vlož sem. Push notifikace ti budou pípát rovnou v Discord aplikaci na mobilu.
+            </div>
+          </div>
+
+          <!-- Telegram Bot -->
+          <div class="bg-slate-800/40 p-4 rounded-xl border border-slate-800 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-sky-300 text-sm">Telegram Bot (1-tap kopírování cen v mobilu)</span>
+              <span class="text-[11px] px-2 py-0.5 rounded bg-sky-500/20 text-sky-300">Volitelné</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label class="block text-xs text-slate-400 mb-1">Bot Token (od @BotFather)</label>
+                <input id="cfgTgToken" type="password" placeholder="123456789:ABCdef..."
+                  class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-sky-500" />
+              </div>
+              <div>
+                <label class="block text-xs text-slate-400 mb-1">Chat ID</label>
+                <div class="flex gap-1.5">
+                  <input id="cfgTgChatId" type="text" placeholder="např. 987654321"
+                    class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-xs font-mono text-white focus:outline-none focus:border-sky-500" />
+                  <button onclick="detectTelegramChatId()" class="px-2.5 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-xs text-white whitespace-nowrap transition" title="Pošli botovi /start a klikni">
+                    Zjistit ID
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div class="text-[11px] text-slate-400 leading-relaxed">
+              <span class="text-slate-300 font-semibold">Jak nastavit:</span> V Telegramu najdi <code>@BotFather</code> → napiš <code>/newbot</code> → vlož sem Token → otevři svého nového bota, napiš mu <code>/start</code> a klikni na <em>Zjistit ID</em>.
+            </div>
+          </div>
+        </div>
+
+        <!-- Tlačítka uložení / testu + výsledek -->
+        <div class="flex flex-wrap items-center gap-2.5">
+          <button onclick="saveAlertsConfig()" class="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold transition">
+            Uložit nastavení
+          </button>
+          <button onclick="testAlerts()" class="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition">
+            Poslat test na mobil 📱
+          </button>
+          <button onclick="checkAlertsNow()" class="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition">
+            Zkontrolovat a poslat alerty teď
+          </button>
+          <span id="alertsActionMsg" class="text-xs font-medium"></span>
+        </div>
+
+        <!-- Poslední odeslané alerty -->
+        <div id="alertsHistoryWrap" class="hidden pt-2 border-t border-slate-800 space-y-1.5">
+          <div class="text-xs font-semibold text-slate-400">Poslední odeslaná upozornění:</div>
+          <div id="alertsHistoryList" class="space-y-1 text-xs font-mono text-slate-300"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ZÁLOŽKA 3: SEANCE & KALENDÁŘ -->
+    <div id="panel-forex" class="tab-panel hidden space-y-5">
+      <div class="bg-slate-900 p-4 rounded-xl border border-slate-800">
+        <div class="flex flex-wrap justify-between items-center gap-2 mb-3">
+          <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400">
+            Obchodní seance (Live – tvůj čas: <span id="userTzLabel" class="text-sky-400 normal-case"></span>)
+          </h2>
+          <span id="localClock" class="font-mono text-sm text-sky-400"></span>
+        </div>
+        <div id="sessionsGrid" class="grid grid-cols-2 lg:grid-cols-4 gap-3"></div>
+      </div>
+
+      <div id="forexError" class="hidden p-3 rounded-xl bg-rose-950/50 border border-rose-800 text-sm text-rose-300"></div>
+
+      <div id="calendarSection" class="bg-slate-900 p-5 rounded-xl border border-slate-800 space-y-3">
+        <div class="flex flex-wrap justify-between items-center gap-3">
+          <div>
+            <h2 class="text-lg font-semibold text-sky-400">Ekonomický kalendář (tento týden)</h2>
+            <p class="text-xs text-slate-400">USD a globální ALL zprávy zároveň silně hýbou se Zlatem (XAU), Nasdaqem (US100) a Bitcoinem (BTC)</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            <span class="px-2.5 py-1 rounded-md bg-slate-800 text-slate-300 font-mono">EUR · USD · GBP · JPY · AUD · NZD · CAD · CHF · ALL</span>
+            <span class="px-2.5 py-1 rounded-md bg-amber-500/15 text-amber-300 font-semibold">Medium &amp; High</span>
+          </div>
+        </div>
+        <div id="calendarNotice" class="hidden px-3 py-2 rounded-lg text-xs"></div>
+        <div class="overflow-x-auto max-h-96 overflow-y-auto">
+          <table class="w-full text-sm text-left text-slate-300">
+            <thead class="text-xs uppercase bg-slate-800 text-slate-400 sticky top-0">
+              <tr>
+                <th class="px-3 py-2">Datum &amp; Čas</th>
+                <th class="px-3 py-2">Měna / Trhy</th>
+                <th class="px-3 py-2">Dopad</th>
+                <th class="px-3 py-2">Událost</th>
+                <th class="px-3 py-2">Odhad</th>
+                <th class="px-3 py-2">Předchozí</th>
+              </tr>
+            </thead>
+            <tbody id="calendarBody" class="divide-y divide-slate-800">
+              <tr><td colspan="6" class="px-3 py-6 text-center text-slate-400">Načítám ekonomický kalendář...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+  <script>
+    const INSTRUMENTS = {
+      "EURUSD":     { yf: "EURUSD=X", isForex: true,  isTofik: false, newsCcy: ["EUR", "USD", "All"] },
+      "GBPUSD":     { yf: "GBPUSD=X", isForex: true,  isTofik: false, newsCcy: ["GBP", "USD", "All"] },
+      "USDJPY":     { yf: "USDJPY=X", isForex: true,  isTofik: false, newsCcy: ["USD", "JPY", "All"] },
+      "USDCHF":     { yf: "USDCHF=X", isForex: true,  isTofik: false, newsCcy: ["USD", "CHF", "All"] },
+      "USDCAD":     { yf: "USDCAD=X", isForex: true,  isTofik: false, newsCcy: ["USD", "CAD", "All"] },
+      "AUDUSD":     { yf: "AUDUSD=X", isForex: true,  isTofik: false, newsCcy: ["AUD", "USD", "All"] },
+      "NZDUSD":     { yf: "NZDUSD=X", isForex: true,  isTofik: false, newsCcy: ["NZD", "USD", "All"] },
+      "EURGBP":     { yf: "EURGBP=X", isForex: true,  isTofik: false, newsCcy: ["EUR", "GBP", "All"] },
+      "EURCAD":     { yf: "EURCAD=X", isForex: true,  isTofik: false, newsCcy: ["EUR", "CAD", "All"] },
+      "EURJPY":     { yf: "EURJPY=X", isForex: true,  isTofik: false, newsCcy: ["EUR", "JPY", "All"] },
+      "EURCHF":     { yf: "EURCHF=X", isForex: true,  isTofik: false, newsCcy: ["EUR", "CHF", "All"] },
+      "EURAUD":     { yf: "EURAUD=X", isForex: true,  isTofik: false, newsCcy: ["EUR", "AUD", "All"] },
+      "EURNZD":     { yf: "EURNZD=X", isForex: true,  isTofik: false, newsCcy: ["EUR", "NZD", "All"] },
+      "GBPJPY":     { yf: "GBPJPY=X", isForex: true,  isTofik: false, newsCcy: ["GBP", "JPY", "All"] },
+      "GBPCAD":     { yf: "GBPCAD=X", isForex: true,  isTofik: false, newsCcy: ["GBP", "CAD", "All"] },
+      "GBPAUD":     { yf: "GBPAUD=X", isForex: true,  isTofik: false, newsCcy: ["GBP", "AUD", "All"] },
+      "GBPCHF":     { yf: "GBPCHF=X", isForex: true,  isTofik: false, newsCcy: ["GBP", "CHF", "All"] },
+      "AUDJPY":     { yf: "AUDJPY=X", isForex: true,  isTofik: false, newsCcy: ["AUD", "JPY", "All"] },
+      "AUDCAD":     { yf: "AUDCAD=X", isForex: true,  isTofik: false, newsCcy: ["AUD", "CAD", "All"] },
+      "CADJPY":     { yf: "CADJPY=X", isForex: true,  isTofik: false, newsCcy: ["CAD", "JPY", "All"] },
+      "XAUUSD":     { yf: "GC=F",     isForex: false, isTofik: true,  newsCcy: ["USD", "All"] },
+      "US100.CASH": { yf: "NQ=F",     isForex: false, isTofik: true,  newsCcy: ["USD", "All"] },
+      "BTCUSD":     { yf: "BTC-USD",  isForex: false, isTofik: true,  newsCcy: ["USD", "All"] },
+    };
+
+    let strategyChart = null;
+    let currentStrategyTf = "4h";
+    let pendingTargetTf = null;
+    let currentSetupSide = "auto";
+    let currentSlBufferPct = 0; // 0 | 10 | 20 | 30 (auto 0 % FX, +20 % US100)
+    let lastAnalyzeData = null;
+    let lastAnalyzeLabel = "GBPUSD";
+    let forexOverviewData = null;
+    let calendarEvents = [];
+    let calendarError = null;
+    let calendarStale = false;
+    let lastSessionsMinuteKey = "";
+
+    let analyzeController = null;
+    let forexController = null;
+
+    function escapeHtml(val) {
+      return String(val ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function dirArrow(dir) {
+      if (dir === "up") return `<span class="text-emerald-400">↑</span>`;
+      if (dir === "down") return `<span class="text-rose-400">↓</span>`;
+      if (dir === "flat") return `<span class="text-slate-400">→</span>`;
+      return `<span class="text-slate-500">–</span>`;
+    }
+
+    async function copyPrice(textOrBtn, btnEl) {
+      const btn = btnEl || textOrBtn;
+      const text = typeof textOrBtn === "string" ? textOrBtn : (btn?.dataset?.copy ?? "");
+      if (!btn || !text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        const orig = btn.innerHTML;
+        btn.innerHTML = `<span class="text-emerald-400 font-bold">Zkopírováno ✓</span>`;
+        setTimeout(() => { btn.innerHTML = orig; }, 900);
+      } catch (e) { /* ignore */ }
+    }
+
+    function resizeVisibleCharts(tabName) {
+      requestAnimationFrame(() => {
+        if (tabName === "projection") {
+          const sc = document.getElementById("strategyChart");
+          if (strategyChart && sc && sc.clientWidth > 0) strategyChart.applyOptions({ width: sc.clientWidth });
+        }
+      });
+    }
+
+    window.addEventListener("resize", () => {
+      const sc = document.getElementById("strategyChart");
+      if (strategyChart && sc && sc.clientWidth > 0) strategyChart.applyOptions({ width: sc.clientWidth });
+    });
+
+    function switchTab(name) {
+      document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+      document.getElementById(`panel-${name}`).classList.remove("hidden");
+      document.querySelectorAll(".tab-btn").forEach(b => {
+        const inactiveText = b.id === "tab-forex" ? "text-emerald-300" : (b.id === "tab-limits" ? "text-amber-300" : "text-slate-300");
+        const flexCls = b.id === "tab-limits" ? "inline-flex items-center gap-2" : "";
+        b.className = `tab-btn px-4 py-2 rounded-lg text-sm font-semibold bg-slate-800 ${inactiveText} hover:bg-slate-700 ${flexCls}`;
+      });
+      const activeBtn = document.getElementById(`tab-${name}`);
+      const activeFlex = name === "limits" ? "inline-flex items-center gap-2" : "";
+      activeBtn.className = `tab-btn px-4 py-2 rounded-lg text-sm font-semibold bg-sky-600 text-white ${activeFlex}`;
+      resizeVisibleCharts(name);
+    }
+
+    function openCalendarSection() {
+      switchTab("forex");
+      requestAnimationFrame(() => {
+        document.getElementById("calendarSection").scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
+
+    function selectInstrumentAndOpen(key, targetTf = null) {
+      const sel = document.getElementById("instrumentSelect");
+      if (INSTRUMENTS[key]) {
+        sel.value = key;
+        pendingTargetTf = targetTf ? String(targetTf).toLowerCase() : null;
+        currentSetupSide = "auto";
+        onInstrumentChange();
+        switchTab("projection");
+      }
+    }
+
+    function onInstrumentChange() {
+      const key = document.getElementById("instrumentSelect").value;
+      currentSetupSide = "auto";
+      renderCorrelationWarning(key);
+      updateNewsCountdown();
+      loadActiveInstrument(false);
+    }
+
+    function refreshAll() {
+      loadActiveInstrument(true);
+      loadLimits(true);
+      loadForexHub(true);
+    }
+
+    function updateNewsCountdown() {
+      const btn = document.getElementById("newsCountdownBtn");
+      if (!calendarEvents.length) {
+        btn.classList.add("hidden");
+        return;
+      }
+
+      const nowMs = Date.now();
+      const activeKey = document.getElementById("instrumentSelect").value;
+      const activeCcy = new Set((INSTRUMENTS[activeKey]?.newsCcy) || []);
+
+      const upcoming = calendarEvents
+        .map(e => ({ ...e, ts: e.date ? new Date(e.date).getTime() : NaN }))
+        .filter(e => Number.isFinite(e.ts) && e.ts > nowMs)
+        .sort((a, b) => a.ts - b.ts);
+
+      if (!upcoming.length) {
+        btn.className = "px-3 py-2 rounded-lg border border-slate-700/70 bg-slate-800/60 text-xs text-slate-400 transition";
+        btn.textContent = "Žádné další High/Medium zprávy tento týden";
+        return;
+      }
+
+      const imminentRelevant = upcoming.find(e => activeCcy.has(e.country) && (e.ts - nowMs) <= 2 * 3600 * 1000);
+      const nextEv = imminentRelevant || upcoming[0];
+      const diffSec = Math.max(0, Math.floor((nextEv.ts - nowMs) / 1000));
+      const days = Math.floor(diffSec / 86400);
+      const hours = Math.floor((diffSec % 86400) / 3600);
+      const mins = Math.floor((diffSec % 3600) / 60);
+      const secs = diffSec % 60;
+
+      const timeStr = days > 0
+        ? `${days}d ${hours}h`
+        : (hours > 0 ? `${hours}h ${String(mins).padStart(2, "0")}m` : `${mins}m ${String(secs).padStart(2, "0")}s`);
+
+      const affectsActive = activeCcy.has(nextEv.country);
+      const isUrgent = affectsActive && (diffSec <= 3600 || (nextEv.impact === "High" && diffSec <= 7200));
+      const ccyTag = nextEv.country === "All" ? "ALL" : nextEv.country;
+      const shortTitle = (nextEv.title || "").length > 26 ? (nextEv.title.slice(0, 25) + "…") : (nextEv.title || "");
+
+      if (isUrgent) {
+        btn.className = "px-3 py-2 rounded-lg border border-rose-500/80 bg-rose-950/70 text-xs font-semibold text-rose-200 animate-pulse transition";
+        btn.textContent = `⚠️ Za ${timeStr}: ${ccyTag} ${shortTitle} (${nextEv.impact}) – ovlivní ${activeKey}`;
+      } else if (nextEv.impact === "High" && diffSec <= 6 * 3600) {
+        btn.className = "px-3 py-2 rounded-lg border border-amber-600/70 bg-amber-950/50 text-xs font-semibold text-amber-200 transition";
+        btn.textContent = `⏱ Za ${timeStr}: ${ccyTag} ${shortTitle} (High)`;
+      } else {
+        btn.className = "px-3 py-2 rounded-lg border border-slate-700 bg-slate-800/80 text-xs text-slate-300 transition";
+        btn.textContent = `⏱ Další zpráva za ${timeStr}: ${ccyTag} ${shortTitle} (${nextEv.impact})`;
+      }
+    }
+
+    function renderCorrelationWarning(key) {
+      const banner = document.getElementById("corrWarningBanner");
+      const inst = INSTRUMENTS[key];
+      if (!inst || !inst.isForex || !forexOverviewData || !forexOverviewData.strong_correlations) {
+        banner.classList.add("hidden");
+        return;
+      }
+
+      const list = forexOverviewData.strong_correlations[key] || [];
+      if (!list.length) {
+        banner.className = "px-4 py-2.5 rounded-xl border border-slate-800 bg-slate-900/80 text-xs text-slate-400";
+        banner.innerHTML = `Korelace (${escapeHtml(key)}): <span class="text-emerald-400 font-semibold">Žádná silná korelace (|r| &ge; 0.75)</span> s tvými ostatními FX páry za posledních 90 dnů.`;
+        return;
+      }
+
+      const pills = list.map(item => {
+        const sameDir = item.corr > 0;
+        const dirText = sameDir ? "stejný směr" : "opačný směr";
+        const color = sameDir ? "bg-amber-500/20 text-amber-300 border-amber-600/50" : "bg-sky-500/20 text-sky-300 border-sky-600/50";
+        return `<button onclick="selectInstrumentAndOpen('${escapeHtml(item.pair)}')" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-xs font-mono hover:brightness-125 transition ${color}">${escapeHtml(item.pair)} (${item.corr > 0 ? '+' : ''}${item.corr.toFixed(2)}, ${dirText})</button>`;
+      }).join(" ");
+
+      banner.className = "px-4 py-3 rounded-xl border border-amber-700/60 bg-amber-950/40 text-sm text-amber-200 flex flex-wrap items-center gap-2";
+      banner.innerHTML = `<span class="font-semibold text-amber-300">Pozor na zdvojení rizika (${escapeHtml(key)}, 90D):</span> ${pills}`;
+    }
+
+    function renderTofikHeader(isTofik, tofik) {
+      const strip = document.getElementById("tofikStrip");
+      const topBadge = document.getElementById("dxyTopBadge");
+
+      if (!isTofik || !tofik) {
+        strip.classList.add("hidden");
+        topBadge.classList.add("hidden");
+        return;
+      }
+
+      const dxy = tofik.dxy;
+      if (dxy) {
+        topBadge.classList.remove("hidden");
+        topBadge.title = dxy.bias_note;
+        topBadge.innerHTML = `DXY <span class="font-bold text-white">${dxy.price.toFixed(2)}</span> <span class="${dxy.chg_1d >= 0 ? 'text-emerald-400' : 'text-rose-400'}">(${dxy.chg_1d >= 0 ? '+' : ''}${dxy.chg_1d.toFixed(2)}%)</span> · 1D ${dirArrow(dxy.d1_dir)} 4H ${dirArrow(dxy.h4_dir)}`;
+      } else {
+        topBadge.classList.add("hidden");
+      }
+
+      const absBadge = (ab, tf) => {
+        if (!ab) return "";
+        if (ab.signal === "distribution") return `<span class="px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 font-semibold">${tf}: Distribuce ↓ (${ab.rel_volume}×)</span>`;
+        if (ab.signal === "accumulation") return `<span class="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold">${tf}: Akumulace ↑ (${ab.rel_volume}×)</span>`;
+        return `<span class="text-slate-400">${tf} objem: ${ab.rel_volume ? `${ab.rel_volume}×` : "norm."}</span>`;
+      };
+
+      strip.classList.remove("hidden");
+      strip.innerHTML = `
+        <span class="px-2 py-0.5 rounded bg-purple-500/25 text-purple-200 font-bold">TOFÍK</span>
+        ${dxy ? `<span class="text-slate-200">${escapeHtml(dxy.bias_note)}</span>` : ""}
+        <span class="text-slate-600">|</span>
+        ${absBadge(tofik.absorption_4h, "4H")}
+        ${absBadge(tofik.absorption_1h, "1H")}
+        <span class="text-slate-500 ml-auto">Monthly úrovně (PMH/PML) a šipky absorpce jsou přímo na grafu</span>
+      `;
+    }
+
+    function setStrategyTf(tf) {
+      currentStrategyTf = tf;
+      currentSetupSide = "auto";
+      renderStrategyChart();
+    }
+
+    function setSetupSide(side) {
+      currentSetupSide = side;
+      renderStrategyChart();
+    }
+
+    function setSlBuffer(pct) {
+      currentSlBufferPct = pct;
+      renderStrategyChart();
+    }
+
+    function recomputeZoneWithSlBuffer(zone, oppZone, bufRatio, dec, unit, isForex, symbol) {
+      if (!zone) return null;
+      const isLong = zone.direction === "LONG";
+      const width = Math.abs(zone.proximal - zone.distal);
+      const sl = isLong ? (zone.distal - bufRatio * width) : (zone.distal + bufRatio * width);
+      const risk = Math.abs(zone.entry - sl);
+      const tp2r = isLong ? (zone.entry + 2.0 * risk) : (zone.entry - 2.0 * risk);
+      const mult = isForex ? (symbol.includes("JPY") ? 100 : 10000) : 1;
+      let rrToPoi = null;
+      if (oppZone && risk > 0) {
+        const reward = isLong ? (oppZone.entry - zone.entry) : (zone.entry - oppZone.entry);
+        if (reward > 0) rrToPoi = Math.round((reward / risk) * 100) / 100;
+      }
+      return {
+        ...zone,
+        sl: Number(sl.toFixed(dec)),
+        tp_2r: Number(tp2r.toFixed(dec)),
+        risk_size: Math.round(risk * mult * 10) / 10,
+        tp_poi: oppZone ? oppZone.entry : null,
+        rr_to_poi: rrToPoi,
+      };
+    }
+
+    function generateFutureTimes(lastTime, count, intraday, is247) {
+      const out = [];
+      if (intraday) {
+        const step = 4 * 3600;
+        for (let k = 1; k <= count; k++) out.push(lastTime + k * step);
+        return out;
+      }
+      const d = new Date(lastTime + "T00:00:00Z");
+      while (out.length < count) {
+        d.setUTCDate(d.getUTCDate() + 1);
+        const dow = d.getUTCDay();
+        if (!is247 && (dow === 0 || dow === 6)) continue;
+        out.push(d.toISOString().slice(0, 10));
+      }
+      return out;
+    }
+
+    function renderStrategyChart() {
+      document.querySelectorAll(".stf-btn").forEach(b => b.className = "stf-btn px-2.5 py-1 rounded-md text-slate-300 hover:text-white font-semibold");
+      document.getElementById(`stf-${currentStrategyTf}`).className = "stf-btn px-2.5 py-1 rounded-md bg-sky-600 text-white font-semibold";
+
+      document.querySelectorAll(".slb-btn").forEach(b => b.className = "slb-btn px-2 py-1 rounded-md text-slate-300 hover:text-white font-mono font-semibold");
+      const activeSlBtn = document.getElementById(`slb-${currentSlBufferPct}`);
+      if (activeSlBtn) activeSlBtn.className = "slb-btn px-2 py-1 rounded-md bg-sky-600 text-white font-mono font-semibold";
+
+      const container = document.getElementById("strategyChart");
+      const orderBar = document.getElementById("orderBar");
+      if (!lastAnalyzeData || !lastAnalyzeData.strategy_charts) return;
+
+      const mode = lastAnalyzeData.strategy_mode || "fx_p4";
+      const is4hFbPair = Boolean(lastAnalyzeData.is_4h_fb_pair);
+      const d1Bias = lastAnalyzeData.d1_bias || "LONG";
+      const isAPlus = Boolean(lastAnalyzeData.a_plus);
+      const tfPack = lastAnalyzeData.strategy_charts[currentStrategyTf];
+      const candles = (tfPack && tfPack.candles) || [];
+      const zones = (tfPack && tfPack.zones) || {};
+      const trendline = (tfPack && tfPack.trendline) || null;
+      const donchian = (tfPack && tfPack.donchian) || null;
+      const liq = lastAnalyzeData.liquidity;
+      const dec = lastAnalyzeData.decimals ?? 5;
+      const is247 = Boolean(lastAnalyzeData.is_24_7);
+      const isTofik = Boolean(lastAnalyzeData.is_tofik);
+      const isForex = lastAnalyzeData.symbol.endsWith("=X");
+      const intraday = currentStrategyTf === "4h";
+      const isDonchianMode = (mode === "xau_donchian" && intraday);
+      const isSdMode = (mode === "fx_p4" || mode === "us100_vol_sd" || (mode === "xau_donchian" && !intraday));
+
+      // Zobrazit/skrýt S&D ovládací prvky podle režimu trhu
+      document.getElementById("sdControlsWrap").classList.toggle("hidden", !isSdMode);
+
+      // Badge strategie + A+ badge
+      const modeBadge = document.getElementById("strategyModeBadge");
+      const biasTxt = d1Bias === "LONG" ? "1D ↑ LONG" : "1D ↓ SHORT";
+      const biasCls = d1Bias === "LONG" ? "text-emerald-300" : "text-rose-300";
+      if (mode === "fx_p4") {
+        if (intraday && is4hFbPair) {
+          modeBadge.className = "px-2 py-0.5 rounded text-[11px] font-semibold bg-sky-500/20 border border-sky-500/50 text-sky-200";
+          modeBadge.innerHTML = `P4 · 4H FVG+BOS S&amp;D · <span class="${biasCls}">${biasTxt}</span>`;
+        } else if (!intraday) {
+          modeBadge.className = "px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-500/20 border border-emerald-500/50 text-emerald-200";
+          modeBadge.innerHTML = `P4 · 1D NY-Close S&amp;D (180 d.) · <span class="${biasCls}">${biasTxt}</span>`;
+        } else {
+          modeBadge.className = "px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-800 border border-slate-700 text-slate-300";
+          modeBadge.innerHTML = `Náhled 4H (P4 u tohoto páru obchoduje 1D!) · <span class="${biasCls}">${biasTxt}</span>`;
+        }
+      } else if (mode === "xau_donchian") {
+        modeBadge.className = "px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-500/20 border border-amber-500/50 text-amber-200";
+        modeBadge.innerHTML = `P4 · Zlato 4H Donchian 30/15 Trailing · <span class="${biasCls}">${biasTxt}</span>`;
+      } else if (mode === "us100_vol_sd") {
+        modeBadge.className = "px-2 py-0.5 rounded text-[11px] font-semibold bg-purple-500/20 border border-purple-500/50 text-purple-200";
+        modeBadge.innerHTML = `P4 · US100 4H Vol≥1.2× + S&amp;D (SL +20 %) · <span class="${biasCls}">${biasTxt}</span>`;
+      } else {
+        modeBadge.className = "px-2 py-0.5 rounded text-[11px] font-semibold bg-purple-500/20 border border-purple-500/50 text-purple-200";
+        modeBadge.innerHTML = `BTC Manuální Tofík (CVD v TradingView) · <span class="${biasCls}">${biasTxt}</span>`;
+      }
+
+      const aPlusEl = document.getElementById("aPlusBadge");
+      aPlusEl.classList.toggle("hidden", !(isAPlus && mode === "fx_p4"));
+
+      // Přepočet S&D zón s aktuálně zvoleným SL bufferem (0% / +10% / +30%)
+      const bufRatio = currentSlBufferPct / 100.0;
+      const demandAdj = recomputeZoneWithSlBuffer(zones.demand, zones.supply, bufRatio, dec, zones.unit, isForex, lastAnalyzeData.symbol);
+      const supplyAdj = recomputeZoneWithSlBuffer(zones.supply, zones.demand, bufRatio, dec, zones.unit, isForex, lastAnalyzeData.symbol);
+
+      // Automaticky vybrat zónu v souladu s 1D EMA200 (pro S&D režimy)
+      let resolvedSide = currentSetupSide;
+      if (isSdMode && resolvedSide === "auto") {
+        if (d1Bias === "LONG" && demandAdj) resolvedSide = "long";
+        else if (d1Bias === "SHORT" && supplyAdj) resolvedSide = "short";
+        else resolvedSide = "none";
+      } else if (!isSdMode) {
+        resolvedSide = "none";
+      }
+
+      const sideStyles = {
+        long:  resolvedSide === "long"  ? "bg-emerald-600 text-white" : "text-emerald-300 hover:bg-slate-700",
+        short: resolvedSide === "short" ? "bg-rose-600 text-white"    : "text-rose-300 hover:bg-slate-700",
+        none:  resolvedSide === "none"  ? "bg-slate-600 text-white"   : "text-slate-300 hover:bg-slate-700",
+      };
+      ["long", "short", "none"].forEach(s => {
+        const el = document.getElementById(`side-${s}`);
+        if (el) el.className = `side-btn px-2.5 py-1 rounded-md font-semibold ${sideStyles[s]}`;
+      });
+
+      document.getElementById("strategyChartTitle").textContent = `${lastAnalyzeLabel} (${currentStrategyTf.toUpperCase()})`;
+
+      if (strategyChart) {
+        strategyChart.remove();
+        strategyChart = null;
+      }
+
+      if (!candles.length) {
+        container.innerHTML = `<p class="text-slate-400 p-6 text-sm">Pro timeframe ${currentStrategyTf.toUpperCase()} nejsou dostupná data.</p>`;
+        orderBar.innerHTML = `<span class="text-slate-400">Žádná data.</span>`;
+        return;
+      }
+
+      container.innerHTML = "";
+      strategyChart = LightweightCharts.createChart(container, {
+        layout: { background: { type: "solid", color: "#0f172a" }, textColor: "#cbd5e1" },
+        grid: { vertLines: { color: "#1e293b" }, horzLines: { color: "#1e293b" } },
+        crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+        rightPriceScale: { borderColor: "#334155", scaleMargins: { top: 0.08, bottom: 0.08 } },
+        timeScale: { borderColor: "#334155", timeVisible: intraday, secondsVisible: false, rightOffset: 14 },
+      });
+
+      const priceFormat = { type: "price", precision: dec, minMove: 1 / Math.pow(10, dec) };
+      const lastCandleTime = candles[candles.length - 1].time;
+      const futureTimes = generateFutureTimes(lastCandleTime, 12, intraday, is247);
+      const boxTimes = [lastCandleTime, ...futureTimes];
+
+      // 1. S&D Zóny (jen u fx_sd a xau_vol_sd; protitrendová zóna je jemně utlumená)
+      if (isSdMode && demandAdj) {
+        const strong = d1Bias === "LONG";
+        const zoneTimes = candles.filter(c => c.time >= demandAdj.start_time).map(c => c.time).concat(futureTimes);
+        const demSeries = strategyChart.addBaselineSeries({
+          baseValue: { type: "price", price: demandAdj.distal },
+          topLineColor: strong ? "rgba(16, 185, 129, 0.9)" : "rgba(16, 185, 129, 0.35)",
+          topFillColor1: strong ? "rgba(16, 185, 129, 0.24)" : "rgba(16, 185, 129, 0.07)",
+          topFillColor2: strong ? "rgba(16, 185, 129, 0.14)" : "rgba(16, 185, 129, 0.04)",
+          bottomLineColor: "rgba(0,0,0,0)", bottomFillColor1: "rgba(0,0,0,0)", bottomFillColor2: "rgba(0,0,0,0)",
+          lineWidth: strong ? 2 : 1,
+          priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat,
+        });
+        demSeries.setData(zoneTimes.map(t => ({ time: t, value: demandAdj.proximal })));
+      }
+
+      if (isSdMode && supplyAdj) {
+        const strong = d1Bias === "SHORT";
+        const zoneTimes = candles.filter(c => c.time >= supplyAdj.start_time).map(c => c.time).concat(futureTimes);
+        const supSeries = strategyChart.addBaselineSeries({
+          baseValue: { type: "price", price: supplyAdj.distal },
+          topLineColor: "rgba(0,0,0,0)", topFillColor1: "rgba(0,0,0,0)", topFillColor2: "rgba(0,0,0,0)",
+          bottomLineColor: strong ? "rgba(244, 63, 94, 0.9)" : "rgba(244, 63, 94, 0.35)",
+          bottomFillColor1: strong ? "rgba(244, 63, 94, 0.14)" : "rgba(244, 63, 94, 0.04)",
+          bottomFillColor2: strong ? "rgba(244, 63, 94, 0.24)" : "rgba(244, 63, 94, 0.07)",
+          lineWidth: strong ? 2 : 1,
+          priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat,
+        });
+        supSeries.setData(zoneTimes.map(t => ({ time: t, value: supplyAdj.proximal })));
+      }
+
+      // 2. Aktivní Trade Setup Box (S&D Limit)
+      const activeSdSetup = isSdMode ? (resolvedSide === "long" ? demandAdj : (resolvedSide === "short" ? supplyAdj : null)) : null;
+
+      const drawPositionBox = (entry, sl, tp, isLong) => {
+        const tpSeries = strategyChart.addBaselineSeries({
+          baseValue: { type: "price", price: entry },
+          topLineColor: isLong ? "#10b981" : "rgba(0,0,0,0)",
+          topFillColor1: isLong ? "rgba(16, 185, 129, 0.26)" : "rgba(0,0,0,0)",
+          topFillColor2: isLong ? "rgba(16, 185, 129, 0.12)" : "rgba(0,0,0,0)",
+          bottomLineColor: !isLong ? "#10b981" : "rgba(0,0,0,0)",
+          bottomFillColor1: !isLong ? "rgba(16, 185, 129, 0.12)" : "rgba(0,0,0,0)",
+          bottomFillColor2: !isLong ? "rgba(16, 185, 129, 0.26)" : "rgba(0,0,0,0)",
+          lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed,
+          priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat,
+        });
+        tpSeries.setData(boxTimes.map(t => ({ time: t, value: tp })));
+
+        const slSeries = strategyChart.addBaselineSeries({
+          baseValue: { type: "price", price: entry },
+          topLineColor: !isLong ? "#f43f5e" : "rgba(0,0,0,0)",
+          topFillColor1: !isLong ? "rgba(244, 63, 94, 0.30)" : "rgba(0,0,0,0)",
+          topFillColor2: !isLong ? "rgba(244, 63, 94, 0.16)" : "rgba(0,0,0,0)",
+          bottomLineColor: isLong ? "#f43f5e" : "rgba(0,0,0,0)",
+          bottomFillColor1: isLong ? "rgba(244, 63, 94, 0.16)" : "rgba(0,0,0,0)",
+          bottomFillColor2: isLong ? "rgba(244, 63, 94, 0.30)" : "rgba(0,0,0,0)",
+          lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed,
+          priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat,
+        });
+        slSeries.setData(boxTimes.map(t => ({ time: t, value: sl })));
+      };
+
+      if (activeSdSetup) {
+        drawPositionBox(activeSdSetup.entry, activeSdSetup.sl, activeSdSetup.tp_2r, activeSdSetup.direction === "LONG");
+      }
+
+      // 2B. XAUUSD Donchian 30/15 kanál (vstup 30-bar + 15-bar trailing stop)
+      if (isDonchianMode && donchian) {
+        if (donchian.dc30_hi_line && donchian.dc30_hi_line.length) {
+          const sHi = strategyChart.addLineSeries({
+            color: "rgba(56, 189, 248, 0.75)", lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed,
+            priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat,
+          });
+          sHi.setData(donchian.dc30_hi_line);
+        }
+        if (donchian.dc30_lo_line && donchian.dc30_lo_line.length) {
+          const sLo = strategyChart.addLineSeries({
+            color: "rgba(148, 163, 184, 0.5)", lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed,
+            priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat,
+          });
+          sLo.setData(donchian.dc30_lo_line);
+        }
+        if (donchian.dc15_trail_line && donchian.dc15_trail_line.length) {
+          const sTr = strategyChart.addLineSeries({
+            color: "#f59e0b", lineWidth: 2,
+            priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat,
+          });
+          sTr.setData(donchian.dc15_trail_line);
+        }
+      }
+
+      // 3. Svíčky
+      const candleSeries = strategyChart.addCandlestickSeries({
+        upColor: "#10b981", downColor: "#ef4444", borderVisible: false,
+        wickUpColor: "#10b981", wickDownColor: "#ef4444", priceFormat,
+      });
+      candleSeries.setData(candles);
+
+      // Cenové linky setupu
+      if (activeSdSetup) {
+        const slLabel = currentSlBufferPct > 0 ? `SL (+${currentSlBufferPct}%)` : "SL (Distal)";
+        candleSeries.createPriceLine({ price: activeSdSetup.entry, color: "#38bdf8", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid, axisLabelVisible: true, title: `${activeSdSetup.direction} LIMIT` });
+        candleSeries.createPriceLine({ price: activeSdSetup.sl, color: "#f43f5e", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: slLabel });
+        candleSeries.createPriceLine({ price: activeSdSetup.tp_2r, color: "#10b981", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: "TP 1:2" });
+        if (activeSdSetup.tp_poi) {
+          candleSeries.createPriceLine({ price: activeSdSetup.tp_poi, color: "#f59e0b", lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dotted, axisLabelVisible: true, title: `POI (${activeSdSetup.rr_to_poi ?? "?"}R)` });
+        }
+      } else if (isDonchianMode && donchian) {
+        if (donchian.state === "active_trend") {
+          candleSeries.createPriceLine({ price: donchian.entry, color: "#38bdf8", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid, axisLabelVisible: true, title: `PRŮRAZ ${donchian.direction}` });
+          candleSeries.createPriceLine({ price: donchian.trailing_sl, color: "#f59e0b", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: "TRAILING SL (15b)" });
+        } else {
+          candleSeries.createPriceLine({ price: donchian.entry, color: "#38bdf8", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid, axisLabelVisible: true, title: donchian.direction === "LONG" ? "30b HIGH (4H Close)" : "30b LOW (4H Close)" });
+          candleSeries.createPriceLine({ price: donchian.init_sl, color: "#f43f5e", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: "SL (2×ATR)" });
+        }
+      }
+
+      // 4. Likvidita na grafu
+      if (document.getElementById("chkLiquidity").checked && liq) {
+        const liqLines = [
+          { obj: liq.pdh, color: "rgba(148, 163, 184, 0.55)", style: LightweightCharts.LineStyle.Dotted },
+          { obj: liq.pdl, color: "rgba(148, 163, 184, 0.55)", style: LightweightCharts.LineStyle.Dotted },
+          { obj: liq.pwh, color: "rgba(251, 191, 36, 0.65)",  style: LightweightCharts.LineStyle.Dashed },
+          { obj: liq.pwl, color: "rgba(251, 191, 36, 0.65)",  style: LightweightCharts.LineStyle.Dashed },
+        ];
+        if (liq.include_monthly) {
+          liqLines.push(
+            { obj: liq.pmh, color: "rgba(192, 132, 252, 0.85)", style: LightweightCharts.LineStyle.SparseDotted },
+            { obj: liq.pml, color: "rgba(192, 132, 252, 0.85)", style: LightweightCharts.LineStyle.SparseDotted }
+          );
+        }
+        liqLines.forEach(({ obj, color, style }) => {
+          if (!obj) return;
+          candleSeries.createPriceLine({ price: obj.price, color, lineWidth: 1, lineStyle: style, axisLabelVisible: true, title: obj.name });
+        });
+      }
+
+      // 5. ToriTrades 4H Trendlinka + Markery (dotyky TL, Tofík absorpce, NQ sweep)
+      const markers = [];
+      const candleTimeSet = new Set(candles.map(c => c.time));
+
+      if (document.getElementById("chkTrendline").checked && trendline && trendline.line_points && trendline.line_points.length >= 2) {
+        const tlSeries = strategyChart.addLineSeries({
+          color: "#38bdf8", lineWidth: 2,
+          priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat,
+        });
+        tlSeries.setData(trendline.line_points);
+        (trendline.tap_times || []).forEach(t => {
+          if (candleTimeSet.has(t)) {
+            markers.push({ time: t, position: trendline.kind === "support" ? "belowBar" : "aboveBar", color: "#38bdf8", shape: "circle", text: "TL" });
+          }
+        });
+      }
+
+      if (isDonchianMode && donchian && donchian.state === "active_trend" && candleTimeSet.has(donchian.entry_time)) {
+        markers.push({
+          time: donchian.entry_time,
+          position: donchian.direction === "LONG" ? "belowBar" : "aboveBar",
+          color: "#f59e0b",
+          shape: donchian.direction === "LONG" ? "arrowUp" : "arrowDown",
+          text: `DC30 ${donchian.direction}`,
+        });
+      }
+
+      if (isTofik && intraday && lastAnalyzeData.tofik && lastAnalyzeData.tofik.absorption_4h) {
+        (lastAnalyzeData.tofik.absorption_4h.markers || []).forEach(m => {
+          if (candleTimeSet.has(m.time)) {
+            const isDist = m.signal === "distribution";
+            markers.push({
+              time: m.time,
+              position: isDist ? "aboveBar" : "belowBar",
+              color: isDist ? "#f43f5e" : "#10b981",
+              shape: isDist ? "arrowDown" : "arrowUp",
+              text: isDist ? `Dist ${m.rel_volume}×` : `Akum ${m.rel_volume}×`,
+            });
+          }
+        });
+      }
+
+      if (markers.length) {
+        markers.sort((a, b) => (a.time < b.time ? -1 : (a.time > b.time ? 1 : 0)));
+        candleSeries.setMarkers(markers);
+      }
+
+      strategyChart.timeScale().setVisibleLogicalRange({ from: Math.max(0, candles.length - 110), to: candles.length + 14 });
+
+      // 6. Order Ticket Bar
+      const copyChip = (label, valStr, sub, cls) => `
+        <button data-copy="${escapeHtml(valStr)}" onclick="copyPrice(this)" title="Klikni pro zkopírování ceny"
+          class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-slate-900/90 border border-slate-700/80 hover:border-sky-500 transition font-mono">
+          <span class="text-slate-400">${label}:</span>
+          <span class="font-bold ${cls}">${escapeHtml(valStr)}</span>
+          ${sub ? `<span class="text-[10px] text-slate-400">${escapeHtml(sub)}</span>` : ""}
+        </button>
+      `;
+
+      if (activeSdSetup) {
+        const isLong = activeSdSetup.direction === "LONG";
+        const counterTrendWarn = !activeSdSetup.with_d1_trend
+          ? `<span class="px-2 py-1 rounded bg-rose-500/20 border border-rose-500/50 text-rose-300 font-semibold">⚠️ Proti 1D EMA200</span>`
+          : "";
+        const dirBadge = isLong
+          ? `<span class="px-2 py-1 rounded bg-emerald-500/20 text-emerald-300 font-bold">${currentStrategyTf.toUpperCase()} LONG LIMIT</span>`
+          : `<span class="px-2 py-1 rounded bg-rose-500/20 text-rose-300 font-bold">${currentStrategyTf.toUpperCase()} SHORT LIMIT</span>`;
+        const slTitle = currentSlBufferPct > 0 ? `SL +${currentSlBufferPct}%` : "SL (0%)";
+        const rrCls = (activeSdSetup.rr_to_poi && activeSdSetup.rr_to_poi >= 2.0) ? "text-emerald-400" : "text-amber-300";
+        const poiChip = activeSdSetup.tp_poi
+          ? copyChip("Protější POI", activeSdSetup.tp_poi.toFixed(dec), activeSdSetup.rr_to_poi ? `(${activeSdSetup.rr_to_poi.toFixed(1)}R)` : "", rrCls)
+          : `<span class="text-slate-500">Protější POI nenalezena</span>`;
+        const volTag = (mode === "us100_vol_sd" && activeSdSetup.leg_vol_mult)
+          ? `<span class="px-2 py-1 rounded bg-purple-500/20 text-purple-200 font-mono">LegOut Vol ${activeSdSetup.leg_vol_mult}×</span>`
+          : "";
+        const fvgBosTag = (intraday && is4hFbPair && activeSdSetup.has_fvg && activeSdSetup.has_bos)
+          ? `<span class="px-2 py-1 rounded bg-sky-500/20 text-sky-200 font-mono font-semibold">FVG + BOS ✓</span>`
+          : "";
+
+        orderBar.innerHTML = `
+          <div class="flex flex-wrap items-center gap-2">
+            ${dirBadge}
+            ${fvgBosTag}
+            ${counterTrendWarn}
+            ${copyChip("Limit", activeSdSetup.entry.toFixed(dec), `(vzdál. ${activeSdSetup.distance} ${zones.unit})`, "text-sky-300")}
+            ${copyChip(slTitle, activeSdSetup.sl.toFixed(dec), `(${activeSdSetup.risk_size} ${zones.unit})`, "text-rose-400")}
+            ${copyChip("TP 1:2", activeSdSetup.tp_2r.toFixed(dec), "(2R)", "text-emerald-400")}
+            ${poiChip}
+            ${volTag}
+          </div>
+          <span class="text-[11px] text-slate-500">Risk $50 · klikni na cenu pro kopírování</span>
+        `;
+      } else if (isDonchianMode && donchian) {
+        const isLong = donchian.direction === "LONG";
+        if (donchian.state === "active_trend") {
+          const rCls = donchian.open_r >= 0 ? "text-emerald-400" : "text-rose-400";
+          orderBar.innerHTML = `
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="px-2 py-1 rounded ${isLong ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'} font-bold">🚀 4H DONCHIAN 30/15 AKTIVNÍ ${donchian.direction}</span>
+              ${copyChip("Vstup průraz", donchian.entry.toFixed(dec), `(${donchian.created_at})`, "text-sky-300")}
+              ${copyChip("Trailing SL (15b)", donchian.trailing_sl.toFixed(dec), `(vzdál. ${donchian.dist_to_stop} b.)`, "text-amber-300")}
+              <span class="px-2.5 py-1.5 rounded-md bg-slate-900/90 border border-slate-700/80 font-mono">Otevřeno: <strong class="${rCls}">${donchian.open_r >= 0 ? '+' : ''}${donchian.open_r}R</strong></span>
+              <span class="text-slate-400">Bez pevného TP · posouvej SL po 15-bar Low/High</span>
+            </div>
+            <span class="text-[11px] text-slate-500">Risk $50 · Dukascopy Spot XAUUSD</span>
+          `;
+        } else {
+          orderBar.innerHTML = `
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="px-2 py-1 rounded bg-amber-500/20 text-amber-200 font-bold">🎯 ČEKÁ NA 4H CLOSE PRŮRAZ (${donchian.direction})</span>
+              ${copyChip(isLong ? "30b High (4H Close)" : "30b Low (4H Close)", donchian.entry.toFixed(dec), `(vzdál. ${donchian.dist_to_breakout} b.)`, "text-sky-300")}
+              ${copyChip("Počáteční SL (2×ATR)", donchian.init_sl.toFixed(dec), `(${donchian.risk_size} b.)`, "text-rose-400")}
+              ${copyChip("15b Trailing úroveň", donchian.trailing_sl.toFixed(dec), "", "text-amber-300")}
+            </div>
+            <span class="text-[11px] text-slate-500">Vstup až po ZAVŘENÍ 4H svíčky nad/pod 30-bar kanálem (nezadávej slepý STOP)</span>
+          `;
+        }
+      } else if (mode === "btc_manual") {
+        orderBar.innerHTML = `<span class="text-purple-200">BTCUSD (Manuální Tofík režim): Slepé limity jsou vypnuté (vysoké FTMO krypto poplatky). Sleduj reakci na Weekly/Monthly úrovních, DXY a potvrď přes <strong>CVD v TradingView</strong>.</span>`;
+      } else {
+        orderBar.innerHTML = `<span class="text-slate-400">Pro směr <strong>1D ${d1Bias}</strong> není na ${currentStrategyTf.toUpperCase()} čerstvá ${mode === 'us100_vol_sd' ? 'objemem potvrzená (Vol ≥ 1.2×) ' : (intraday && is4hFbPair ? 'FVG+BOS ' : '')}zóna – můžeš přepnout na ${intraday ? '1D' : '4H'} nebo druhý směr.</span>`;
+      }
+    }
+
+    async function loadActiveInstrument(forceRefresh = false) {
+      const key = document.getElementById("instrumentSelect").value;
+      const inst = INSTRUMENTS[key];
+      const status = document.getElementById("status");
+      status.textContent = `Načítám ${key}...`;
+
+      renderCorrelationWarning(key);
+
+      if (!inst.isTofik) {
+        renderTofikHeader(false, null);
+      }
+
+      if (analyzeController) analyzeController.abort();
+      analyzeController = new AbortController();
+
+      try {
+        const res = await fetch(`/api/analyze/${encodeURIComponent(inst.yf)}?refresh=${forceRefresh ? "true" : "false"}`, {
+          signal: analyzeController.signal,
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Chyba při načítání");
+
+        lastAnalyzeData = data;
+        lastAnalyzeLabel = key;
+        currentSlBufferPct = Math.round((data.default_sl_buffer || 0) * 100);
+        if (pendingTargetTf) {
+          currentStrategyTf = pendingTargetTf;
+          pendingTargetTf = null;
+        } else if (data.default_tf) {
+          currentStrategyTf = data.default_tf;
+        }
+
+        renderTofikHeader(Boolean(data.is_tofik), data.tofik);
+        renderStrategyChart();
+        status.textContent = `Aktualizováno: ${new Date().toLocaleTimeString("cs-CZ")}`;
+      } catch (err) {
+        if (err.name === "AbortError") return;
+        status.textContent = "Chyba: " + err.message;
+      }
+    }
+
+    // --- Seance v lokálním čase ---
+    function getZonedTimeParts(date, timeZone) {
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone,
+        year: "numeric", month: "2-digit", day: "2-digit",
+        weekday: "short", hour: "2-digit", minute: "2-digit", second: "2-digit",
+        hour12: false,
+      }).formatToParts(date);
+      const map = Object.fromEntries(parts.map(p => [p.type, p.value]));
+      const hour = map.hour === "24" ? 0 : parseInt(map.hour, 10);
+      const minute = parseInt(map.minute, 10);
+      const second = parseInt(map.second, 10);
+      const asUtc = Date.UTC(
+        parseInt(map.year, 10), parseInt(map.month, 10) - 1, parseInt(map.day, 10),
+        hour, minute, second
+      );
+      const offsetMinutes = Math.round((asUtc - date.getTime()) / 60000);
+      return { weekday: map.weekday, decimalHour: hour + minute / 60, offsetMinutes };
+    }
+
+    function formatMinutesClock(totalMinutes) {
+      const m = ((totalMinutes % 1440) + 1440) % 1440;
+      return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+    }
+
+    function updateSessions() {
+      const now = new Date();
+      document.getElementById("localClock").textContent = now.toLocaleTimeString("cs-CZ");
+
+      const minuteKey = `${now.getUTCFullYear()}-${now.getUTCMonth()}-${now.getUTCDate()}-${now.getUTCHours()}-${now.getUTCMinutes()}`;
+      if (minuteKey === lastSessionsMinuteKey) return;
+      lastSessionsMinuteKey = minuteKey;
+
+      const userTz = Intl.DateTimeFormat().resolvedOptions().timeZone || "Lokální čas";
+      document.getElementById("userTzLabel").textContent = userTz;
+
+      const userOffsetMin = -now.getTimezoneOffset();
+      const ny = getZonedTimeParts(now, "America/New_York");
+      const isFxWeekend =
+        ny.weekday === "Sat" ||
+        (ny.weekday === "Fri" && ny.decimalHour >= 17) ||
+        (ny.weekday === "Sun" && ny.decimalHour < 17);
+
+      const sessions = [
+        { name: "Sydney",   tz: "Australia/Sydney", start: 8, end: 17 },
+        { name: "Tokio",    tz: "Asia/Tokyo",       start: 9, end: 18 },
+        { name: "Londýn",   tz: "Europe/London",    start: 8, end: 17 },
+        { name: "New York", tz: "America/New_York", start: 8, end: 17 },
+      ];
+
+      document.getElementById("sessionsGrid").innerHTML = sessions.map(s => {
+        const local = getZonedTimeParts(now, s.tz);
+        const isWeekday = local.weekday !== "Sat" && local.weekday !== "Sun";
+        const open = !isFxWeekend && isWeekday && local.decimalHour >= s.start && local.decimalHour < s.end;
+
+        const diffMin = userOffsetMin - local.offsetMinutes;
+        const startUser = formatMinutesClock(s.start * 60 + diffMin);
+        const endUser = formatMinutesClock(s.end * 60 + diffMin);
+
+        return `
+          <div class="p-3 rounded-lg border ${open ? 'bg-emerald-950/40 border-emerald-700/60' : 'bg-slate-800/40 border-slate-800'} flex justify-between items-center">
+            <div>
+              <div class="font-semibold text-sm">${s.name}</div>
+              <div class="text-xs font-mono text-slate-300">${startUser} – ${endUser}</div>
+            </div>
+            <span class="px-2 py-0.5 text-xs rounded-full font-semibold ${open ? 'bg-emerald-500/20 text-emerald-400' : 'bg-slate-700 text-slate-400'}">${open ? 'OPEN' : 'CLOSED'}</span>
+          </div>
+        `;
+      }).join("");
+    }
+
+    async function loadForexHub(forceRefresh = false) {
+      if (forexController) forexController.abort();
+      forexController = new AbortController();
+
+      const errBox = document.getElementById("forexError");
+      errBox.classList.add("hidden");
+      errBox.textContent = "";
+
+      const q = forceRefresh ? "?refresh=true" : "";
+      const [ovResult, calResult] = await Promise.allSettled([
+        fetch(`/api/forex/overview${q}`, { signal: forexController.signal }).then(async r => {
+          const json = await r.json();
+          if (!r.ok) throw new Error(json.detail || "Chyba při načítání Forex přehledu.");
+          return json;
+        }),
+        fetch(`/api/forex/calendar${q}`, { signal: forexController.signal }).then(async r => {
+          const json = await r.json();
+          if (!r.ok) throw new Error(json.detail || "Chyba při načítání kalendáře.");
+          return json;
+        }),
+      ]);
+
+      if (ovResult.status === "fulfilled") {
+        forexOverviewData = ovResult.value;
+        renderCorrelationWarning(document.getElementById("instrumentSelect").value);
+      } else if (ovResult.reason?.name !== "AbortError") {
+        errBox.textContent = `Korelace se nepodařilo načíst: ${ovResult.reason?.message || "Neznámá chyba"}`;
+        errBox.classList.remove("hidden");
+      }
+
+      if (calResult.status === "fulfilled") {
+        const calData = calResult.value;
+        calendarEvents = calData.events || [];
+        calendarError = calData.error || null;
+        calendarStale = Boolean(calData.stale);
+        renderCalendar();
+        updateNewsCountdown();
+      } else if (calResult.reason?.name !== "AbortError") {
+        calendarEvents = [];
+        calendarError = calResult.reason?.message || "Kalendář se nepodařilo načíst.";
+        calendarStale = false;
+        renderCalendar();
+        updateNewsCountdown();
+      }
+    }
+
+    function renderCalendar() {
+      const tbody = document.getElementById("calendarBody");
+      const notice = document.getElementById("calendarNotice");
+
+      if (calendarError) {
+        notice.textContent = calendarError;
+        notice.className = calendarStale
+          ? "px-3 py-2 rounded-lg text-xs bg-amber-950/50 border border-amber-700/60 text-amber-300"
+          : "px-3 py-2 rounded-lg text-xs bg-rose-950/50 border border-rose-800 text-rose-300";
+      } else {
+        notice.className = "hidden px-3 py-2 rounded-lg text-xs";
+        notice.textContent = "";
+      }
+
+      if (!calendarEvents.length) {
+        const msg = calendarError && !calendarStale
+          ? "Ekonomický kalendář je dočasně nedostupný (viz hláška výše)."
+          : "Žádné Medium / High události pro tvé trhy tento týden.";
+        tbody.innerHTML = `<tr><td colspan="6" class="px-3 py-4 text-center text-slate-400">${escapeHtml(msg)}</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = calendarEvents.map(e => {
+        const dt = e.date ? new Date(e.date).toLocaleString("cs-CZ", { weekday: "short", day: "numeric", month: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+        const badge = e.impact === "High" ? "bg-rose-500/20 text-rose-400" : "bg-amber-500/20 text-amber-400";
+        const isAll = e.country === "All";
+        const ccyHtml = isAll
+          ? `<span class="px-2 py-0.5 rounded bg-purple-500/20 text-purple-300 text-xs font-semibold">ALL</span>`
+          : `<span class="font-semibold text-sky-400">${escapeHtml(e.country || "")}</span>`;
+        const affectsHtml = (e.affects && e.affects.length)
+          ? `<div class="flex flex-wrap gap-1 mt-1">${e.affects.map(t => `<span class="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-slate-300 font-mono">${escapeHtml(t)}</span>`).join("")}</div>`
+          : "";
+        return `
+          <tr>
+            <td class="px-3 py-2 whitespace-nowrap font-mono text-xs">${escapeHtml(dt)}</td>
+            <td class="px-3 py-2">${ccyHtml}${affectsHtml}</td>
+            <td class="px-3 py-2"><span class="px-2 py-0.5 rounded text-xs font-semibold ${badge}">${escapeHtml(e.impact || "")}</span></td>
+            <td class="px-3 py-2">${escapeHtml(e.title || "")}</td>
+            <td class="px-3 py-2 font-mono text-xs">${escapeHtml(e.forecast || "—")}</td>
+            <td class="px-3 py-2 font-mono text-xs text-slate-400">${escapeHtml(e.previous || "—")}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    // --- Aktivní Limity & Alerty na telefon (P4 Aktivní 4H + 1D Hybrid) ---
+    let limitsData = null;
+    let limitsFilter = "all"; // 'all' | '4h' | '1d' | 'unplaced'
+    let limitsController = null;
+
+    function setLimitsFilter(mode) {
+      limitsFilter = mode;
+      document.querySelectorAll(".lf-btn").forEach(b => {
+        b.className = "lf-btn px-2.5 py-1 rounded-md text-slate-300 hover:text-white font-semibold";
+      });
+      const active = document.getElementById(`lf-${mode}`);
+      if (active) active.className = "lf-btn px-2.5 py-1 rounded-md bg-sky-600 text-white font-semibold";
+      renderLimitsPanel();
+    }
+
+    function updateAlertsLiveStatus(st) {
+      const el = document.getElementById("alertsLiveStatus");
+      if (!st) return;
+      const chans = [];
+      if (st.has_discord) chans.push("Discord");
+      if (st.has_telegram) chans.push("Telegram");
+      const chanTxt = chans.length ? chans.join(" + ") : "bez kanálu";
+
+      if (st.enabled && chans.length) {
+        el.className = "text-xs font-mono px-3 py-1.5 rounded-lg bg-emerald-950/60 border border-emerald-700/60 text-emerald-300";
+        el.textContent = `🟢 Běží každých ${st.interval_minutes} min (${chanTxt})${st.last_check ? " · " + st.last_check.slice(11, 16) : ""}`;
+      } else if (st.enabled && !chans.length) {
+        el.className = "text-xs font-mono px-3 py-1.5 rounded-lg bg-amber-950/60 border border-amber-700/60 text-amber-300";
+        el.textContent = "⚠️ Hlídač zapnutý, ale nevyplnil jsi Discord ani Telegram";
+      } else {
+        el.className = "text-xs font-mono px-3 py-1.5 rounded-lg bg-slate-800 text-slate-400";
+        el.textContent = `⚪ Hlídač vypnutý (${chanTxt})`;
+      }
+
+      const histWrap = document.getElementById("alertsHistoryWrap");
+      const histList = document.getElementById("alertsHistoryList");
+      const hist = st.history || [];
+      if (hist.length) {
+        histWrap.classList.remove("hidden");
+        histList.innerHTML = hist.map(h => `
+          <div class="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-800/60">
+            <span class="text-slate-200">${escapeHtml(h.title)}</span>
+            <span class="text-slate-400">${escapeHtml((h.channels || []).join(", "))} · ${escapeHtml(h.ts || "")}</span>
+          </div>
+        `).join("");
+      } else {
+        histWrap.classList.add("hidden");
+      }
+    }
+
+    function renderLimitsPanel() {
+      if (!limitsData) return;
+      const allLimits = limitsData.limits || [];
+      const stale = limitsData.stale_placed || [];
+      const summary = limitsData.summary || {};
+
+      // Filtrování podle zvoleného režimu (all | 4h | 1d | unplaced)
+      let shown = allLimits;
+      if (limitsFilter === "4h") {
+        shown = allLimits.filter(x => x.timeframe === "4H");
+      } else if (limitsFilter === "1d") {
+        shown = allLimits.filter(x => x.timeframe === "1D");
+      } else if (limitsFilter === "unplaced") {
+        shown = allLimits.filter(x => !x.is_placed);
+      }
+
+      const kpiBase = shown;
+      const placedAll = summary.placed_count ?? allLimits.filter(x => x.is_placed).length;
+      const maxPos = summary.max_positions ?? 4;
+
+      document.getElementById("limStatTotal").textContent = `${summary.total ?? allLimits.length} (${summary.count_4h ?? 0}·4H / ${summary.count_1d ?? 0}·1D)`;
+      document.getElementById("limStatNew").textContent = String(kpiBase.filter(x => x.is_new).length);
+      document.getElementById("limStatNear").textContent = String(kpiBase.filter(x => x.near_zone).length);
+      document.getElementById("limStatPlaced").textContent = `${placedAll} / ${maxPos}`;
+
+      const placedCard = document.getElementById("limStatPlacedCard");
+      const placedLabel = document.getElementById("limStatPlacedLabel");
+      const placedNum = document.getElementById("limStatPlaced");
+      if (placedAll >= maxPos) {
+        placedCard.className = "bg-rose-950/35 p-4 rounded-xl border border-rose-500/80";
+        placedLabel.className = "text-xs text-rose-300 font-semibold";
+        placedLabel.textContent = `🛑 Strop aktivních pozic (${placedAll}/${maxPos})!`;
+        placedNum.className = "text-2xl font-bold font-mono text-rose-300 mt-1";
+      } else {
+        placedCard.className = "bg-slate-900 p-4 rounded-xl border border-sky-800/50";
+        placedLabel.className = "text-xs text-sky-300";
+        placedLabel.textContent = `✅ Aktivní / označené (max. ${maxPos})`;
+        placedNum.className = "text-2xl font-bold font-mono text-sky-400 mt-1";
+      }
+
+      // Badge v horní záložce
+      const badge = document.getElementById("limitsNewBadge");
+      const badgeCount = (summary.new_count || 0) + (summary.stale_count || 0);
+      if (badgeCount > 0) {
+        badge.classList.remove("hidden");
+        badge.textContent = summary.stale_count > 0 ? `${summary.new_count || 0} / ⚠️${summary.stale_count}` : `${summary.new_count} NOVÉ`;
+      } else {
+        badge.classList.add("hidden");
+      }
+
+      // Box pro dříve zadané limity, které už neplatí
+      const staleBox = document.getElementById("stalePlacedBox");
+      const staleList = document.getElementById("stalePlacedList");
+      if (stale.length) {
+        staleBox.classList.remove("hidden");
+        staleList.innerHTML = stale.map(s => {
+          const dec = s.decimals ?? 5;
+          const entryTxt = s.entry != null ? Number(s.entry).toFixed(dec) : "—";
+          const slTxt = s.sl != null ? Number(s.sl).toFixed(dec) : "—";
+          const isExp = s.reason === "expired";
+          const maxDaysExp = s.max_age_days || ((s.timeframe === "1D" || String(s.zone_id || "").includes("|1D|")) ? 180 : 50);
+          const reasonBadge = isExp
+            ? `<span class="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-500/60 text-rose-200 text-[10px] font-bold mr-1.5">⏰ VYPRŠELO (${maxDaysExp} dnů)</span>`
+            : `<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 text-[10px] font-semibold mr-1.5">⚠️ Neplatné / vyplněné</span>`;
+          return `
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 px-3 py-2 rounded-lg border ${isExp ? 'border-rose-600/60' : 'border-amber-700/50'}">
+              <div class="font-mono text-amber-100">
+                ${reasonBadge}<strong>${escapeHtml(s.key || "")}</strong> ${escapeHtml(s.order_type || "")} · Entry ${entryTxt} · SL ${slTxt}
+                <span class="text-slate-400 ml-2">(zadáno ${escapeHtml(s.placed_at || "")})</span>
+              </div>
+              <button onclick="dismissStaleLimit('${encodeURIComponent(s.zone_id)}')"
+                class="px-2.5 py-1 rounded bg-amber-600/30 hover:bg-amber-600/50 text-amber-200 font-semibold transition">
+                Vyřešeno v MT5 ✓
+              </button>
+            </div>
+          `;
+        }).join("");
+      } else {
+        staleBox.classList.add("hidden");
+      }
+
+      const tbody = document.getElementById("limitsBody");
+      if (!shown.length) {
+        tbody.innerHTML = `<tr><td colspan="5" class="px-3 py-6 text-center text-slate-400">Žádné aktivní P4 setupy pro zvolený filtr.</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = shown.map(lim => {
+        const dec = lim.decimals;
+        const isLong = lim.direction === "LONG";
+        const isDonchian = lim.mode === "xau_donchian";
+        const dirCls = isLong ? "bg-emerald-500/20 text-emerald-300 border-emerald-600/50" : "bg-rose-500/20 text-rose-300 border-rose-600/50";
+        const entryStr = lim.entry.toFixed(dec);
+        const slStr = lim.sl.toFixed(dec);
+        const tpStr = lim.tp != null ? lim.tp.toFixed(dec) : "15b Trail";
+        const priceStr = lim.price.toFixed(dec);
+        const tfStr = lim.timeframe || "4H";
+
+        const stratBadgeCls = lim.mode === "xau_donchian"
+          ? "bg-amber-500/20 text-amber-200 border-amber-500/50"
+          : (lim.mode === "us100_vol_sd"
+            ? "bg-purple-500/20 text-purple-200 border-purple-500/50"
+            : (lim.mode === "fx_4h_fb"
+              ? "bg-sky-500/20 text-sky-200 border-sky-500/50"
+              : "bg-emerald-500/15 text-emerald-300 border-emerald-600/40"));
+        const stratPill = `<span class="px-1.5 py-0.5 rounded border text-[10px] font-bold ${stratBadgeCls}">${escapeHtml(lim.strategy_label || tfStr)}</span>`;
+
+        // Vizuální ukazatel přiblížení (0 ATR = 100% plný bar, >= 4 ATR = 8%)
+        const proxPct = Math.round(Math.max(8, Math.min(100, (1 - Math.min(lim.distance_atr, 4.0) / 4.0) * 100)));
+        const proxBarCls = lim.distance_atr <= 0.8
+          ? "bg-amber-400"
+          : (lim.distance_atr <= 1.2 ? "bg-emerald-400" : "bg-sky-500/70");
+        const proxTextCls = lim.distance_atr <= 0.8
+          ? "text-amber-300 font-bold"
+          : (lim.distance_atr <= 1.2 ? "text-emerald-300 font-semibold" : "text-slate-300");
+
+        const newPill = lim.is_new
+          ? `<span class="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-bold animate-pulse">🆕 NOVÉ</span>`
+          : (lim.is_fresh_24h && !lim.is_placed ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-semibold">Čerstvé</span>` : "");
+
+        const aPlusPill = lim.a_plus && lim.mode !== "xau_donchian"
+          ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/70 text-amber-200 text-[10px] font-bold">⭐ A+</span>`
+          : "";
+
+        const volPill = lim.vol_confirmed && lim.leg_vol_mult
+          ? `<span class="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-200 text-[10px] font-mono">Vol ${lim.leg_vol_mult}×</span>`
+          : "";
+
+        const warnBadges = [];
+        if (lim.same_pair_conflict_with && lim.same_pair_conflict_with.length) {
+          warnBadges.push(`<span class="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-500/70 text-rose-200 text-[10px] font-semibold">⚠️ Same-pair zámek (C1): už označený ${escapeHtml(lim.same_pair_conflict_with.join(", "))}!</span>`);
+        }
+        if (lim.corr_conflict_with && lim.corr_conflict_with.length) {
+          warnBadges.push(`<span class="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-500/60 text-rose-200 text-[10px] font-semibold">⚠️ Korelace s ${escapeHtml(lim.corr_conflict_with.join(", "))}</span>`);
+        }
+        if (lim.max_pos_reached) {
+          warnBadges.push(`<span class="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/60 text-amber-200 text-[10px] font-semibold">🛑 Strop ${maxPos}/${maxPos} aktivních pozic</span>`);
+        }
+        const corrHtml = warnBadges.length
+          ? `<div class="mt-1 flex flex-wrap gap-1">${warnBadges.join("")}</div>`
+          : (lim.corr_group ? `<div class="mt-1"><span class="text-[10px] text-slate-500 font-mono">Skupina: ${escapeHtml(lim.corr_group)} (Kor. OFF)</span></div>` : "");
+
+        const copyBtn = (lbl, val, cls) => `
+          <button data-copy="${escapeHtml(val)}" onclick="event.stopPropagation(); copyPrice(this)"
+            class="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 font-mono text-[11px] transition">
+            <span class="text-slate-400">${escapeHtml(lbl)}:</span> <span class="font-bold ${cls}">${escapeHtml(val)}</span>
+          </button>`;
+
+        const fullTicket = isDonchian
+          ? `${lim.key} ${lim.order_type} | Entry: ${entryStr} | Trailing SL: ${slStr} | Výstup: 15-bar Trailing`
+          : `${lim.key} [${lim.strategy_label || tfStr}] ${lim.order_type} | Entry: ${entryStr} | SL: ${slStr} | TP: ${tpStr}`;
+        const rowBg = lim.donchian_state === "active_trend" ? "bg-amber-950/25" : (lim.is_new ? "bg-amber-950/20" : (lim.is_placed ? "bg-sky-950/15" : ""));
+        const zidEnc = encodeURIComponent(lim.zone_id);
+        const tfLower = tfStr.toLowerCase();
+
+        return `
+          <tr class="${rowBg} hover:bg-slate-800/60 transition">
+            <td class="px-3 py-3 whitespace-nowrap align-top">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button onclick="selectInstrumentAndOpen('${escapeHtml(lim.key)}', '${tfLower}')" class="font-bold text-white hover:text-sky-400 text-sm transition">${escapeHtml(lim.key)}</button>
+                ${stratPill}
+                <span class="px-2 py-0.5 rounded border text-[11px] font-bold ${dirCls}">${escapeHtml(lim.order_type)}</span>
+                ${newPill}
+                ${aPlusPill}
+                ${volPill}
+              </div>
+              ${corrHtml}
+            </td>
+
+            <td class="px-3 py-3 min-w-[215px] align-top">
+              <div class="flex justify-between items-baseline text-xs font-mono">
+                <span class="text-slate-400">${priceStr} → <strong class="text-white">${isDonchian && lim.donchian_state === 'active_trend' ? slStr + ' (SL)' : entryStr}</strong></span>
+                <span class="${proxTextCls}">${lim.distance} ${escapeHtml(lim.unit)}</span>
+              </div>
+              <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden my-1.5">
+                <div class="h-full ${proxBarCls}" style="width: ${proxPct}%"></div>
+              </div>
+              <div class="flex justify-between text-[11px] font-mono text-slate-400">
+                <span>${lim.distance_pct.toFixed(2)} % od ceny</span>
+                <span>${lim.distance_atr.toFixed(2)}× ${tfStr} ATR ${lim.distance_atr <= 0.8 ? "🔥" : ""}</span>
+              </div>
+            </td>
+
+            <td class="px-3 py-3 min-w-[300px] align-top">
+              <div class="flex flex-wrap items-center gap-1.5">
+                ${copyBtn(isDonchian ? (lim.donchian_state === "active_trend" ? "Průraz" : "30b Close") : "Entry", entryStr, "text-sky-300")}
+                ${copyBtn(isDonchian ? (lim.donchian_state === "active_trend" ? "Trail SL" : "SL 2×ATR") : ("SL" + (lim.sl_buffer_pct ? " +" + lim.sl_buffer_pct + "%" : "")), slStr, isDonchian && lim.donchian_state === "active_trend" ? "text-amber-300" : "text-rose-400")}
+                ${lim.tp != null ? copyBtn("TP", tpStr, "text-emerald-400") : `<span class="px-2 py-1 rounded bg-amber-500/15 border border-amber-500/40 font-mono text-[11px] text-amber-200">15b Trail</span>`}
+                <button data-copy="${escapeHtml(fullTicket)}" onclick="event.stopPropagation(); copyPrice(this)"
+                  class="px-2 py-1 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-300 text-[11px] transition" title="Kopírovat celý příkaz">
+                  📋 Vše
+                </button>
+              </div>
+              <div class="text-[11px] font-mono text-slate-400 mt-1">
+                ${isDonchian
+                  ? `Riziko: ${lim.risk_size} b. · Risk $50 · 15-bar Trailing Stop`
+                  : `Riziko: ${lim.risk_size} ${escapeHtml(lim.unit)} · Risk $50 · TP 1:2R${lim.rr_to_poi ? ` (POI: ${lim.rr_to_poi}R)` : ""}`
+                }
+              </div>
+            </td>
+
+            <td class="px-3 py-3 whitespace-nowrap align-top text-xs font-mono">
+              <div class="text-slate-200">${escapeHtml(lim.created_at)}</div>
+              ${lim.days_left != null
+                ? `<div class="text-[11px] ${lim.days_left <= 7 ? 'text-rose-300 font-semibold' : 'text-slate-400'}">Stáří ${lim.age_days.toFixed(0)}/${lim.max_age_days || 50} d. · zbývá ${lim.days_left.toFixed(0)} d.${lim.days_left <= 7 ? ' ⏰' : ''}</div>`
+                : `<div class="text-[11px] text-amber-300/90">${isDonchian && lim.donchian_state === 'active_trend' ? `v trendu ${lim.bars_ago}× 4H sv.` : 'čeká na 30b průraz'}</div>`
+              }
+            </td>
+
+            <td class="px-3 py-3 whitespace-nowrap text-right align-top">
+              <div class="inline-flex flex-col sm:flex-row gap-1.5 justify-end">
+                <button onclick="toggleLimitPlaced('${zidEnc}')"
+                  class="px-2.5 py-1.5 rounded-lg text-xs font-semibold transition ${lim.is_placed ? 'bg-sky-600/30 border border-sky-500/70 text-sky-200 hover:bg-sky-600/50' : 'bg-emerald-600 hover:bg-emerald-500 text-white'}">
+                  ${lim.is_placed ? "✅ Zadáno v MT5" : "✓ Označit zadané"}
+                </button>
+                <button onclick="selectInstrumentAndOpen('${escapeHtml(lim.key)}', '${tfLower}')"
+                  class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold transition">
+                  Graf (${tfStr}) →
+                </button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    async function loadLimits(forceRefresh = false) {
+      if (limitsController) limitsController.abort();
+      limitsController = new AbortController();
+
+      try {
+        const res = await fetch(`/api/limits?refresh=${forceRefresh ? "true" : "false"}`, { signal: limitsController.signal });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Chyba při načítání limitů.");
+        limitsData = data;
+        renderLimitsPanel();
+        updateAlertsLiveStatus(data.alerts_status);
+      } catch (err) {
+        if (err.name === "AbortError") return;
+        document.getElementById("limitsBody").innerHTML =
+          `<tr><td colspan="5" class="px-3 py-4 text-center text-rose-400">${escapeHtml(err.message)}</td></tr>`;
+      }
+    }
+
+    async function toggleLimitPlaced(zoneIdEncoded) {
+      const zoneId = decodeURIComponent(zoneIdEncoded);
+      const lim = (limitsData?.limits || []).find(x => x.zone_id === zoneId);
+      if (!lim) return;
+      const nextPlaced = !lim.is_placed;
+
+      await fetch("/api/limits/place", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          zone_id: zoneId,
+          placed: nextPlaced,
+          key: lim.key,
+          mode: lim.mode || "",
+          timeframe: lim.timeframe || "",
+          strategy_label: lim.strategy_label || "",
+          order_type: lim.order_type,
+          entry: lim.entry,
+          sl: lim.sl,
+          tp: lim.tp,
+          decimals: lim.decimals,
+          unit: lim.unit,
+          created_at: lim.created_at,
+          expires_at: lim.expires_at,
+          max_age_days: lim.max_age_days ?? null,
+        }),
+      });
+      await loadLimits(false);
+    }
+
+    async function dismissStaleLimit(zoneIdEncoded) {
+      const zoneId = decodeURIComponent(zoneIdEncoded);
+      await fetch("/api/limits/place", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ zone_id: zoneId, placed: false }),
+      });
+      await loadLimits(false);
+    }
+
+    async function ackAllNewLimits() {
+      await fetch("/api/limits/ack-all", { method: "POST" });
+      await loadLimits(false);
+    }
+
+    function readAlertFormPayload() {
+      return {
+        enabled: document.getElementById("cfgEnabled").checked,
+        interval_minutes: parseInt(document.getElementById("cfgInterval").value, 10) || 15,
+        notify_new_zone: document.getElementById("cfgNotifyNew").checked,
+        notify_near_zone: document.getElementById("cfgNotifyNear").checked,
+        near_atr_threshold: 0.8,
+        notify_invalidated: document.getElementById("cfgNotifyInv").checked,
+        notify_expired: document.getElementById("cfgNotifyExp").checked,
+        discord_webhook: document.getElementById("cfgDiscordUrl").value.trim(),
+        telegram_bot_token: document.getElementById("cfgTgToken").value.trim(),
+        telegram_chat_id: document.getElementById("cfgTgChatId").value.trim(),
+      };
+    }
+
+    function setAlertActionMsg(text, isError = false) {
+      const el = document.getElementById("alertsActionMsg");
+      el.className = `text-xs font-medium ${isError ? "text-rose-400" : "text-emerald-400"}`;
+      el.textContent = text;
+    }
+
+    async function loadAlertsConfig() {
+      try {
+        const res = await fetch("/api/alerts/config");
+        const data = await res.json();
+        if (!res.ok) return;
+        const c = data.config || {};
+        document.getElementById("cfgEnabled").checked = Boolean(c.enabled);
+        document.getElementById("cfgInterval").value = String(c.interval_minutes || 15);
+        document.getElementById("cfgNotifyNew").checked = c.notify_new_zone !== false;
+        document.getElementById("cfgNotifyNear").checked = Boolean(c.notify_near_zone);
+        document.getElementById("cfgNotifyInv").checked = c.notify_invalidated !== false;
+        document.getElementById("cfgNotifyExp").checked = c.notify_expired !== false;
+        document.getElementById("cfgDiscordUrl").value = c.discord_webhook || "";
+        document.getElementById("cfgTgToken").value = c.telegram_bot_token || "";
+        document.getElementById("cfgTgChatId").value = c.telegram_chat_id || "";
+      } catch (e) { /* ignore */ }
+    }
+
+    async function saveAlertsConfig() {
+      setAlertActionMsg("Ukládám...");
+      try {
+        const res = await fetch("/api/alerts/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(readAlertFormPayload()),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Chyba při ukládání.");
+        setAlertActionMsg("Nastavení uloženo ✓");
+        await loadLimits(false);
+      } catch (err) {
+        setAlertActionMsg(err.message, true);
+      }
+    }
+
+    async function testAlerts() {
+      setAlertActionMsg("Posílám testovací zprávu na mobil...");
+      try {
+        const res = await fetch("/api/alerts/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(readAlertFormPayload()),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Nepodařilo se odeslat test.");
+        if (data.ok) {
+          setAlertActionMsg(`Test odeslán ✓ (${(data.channels || []).join(", ")})`);
+        } else {
+          setAlertActionMsg(`Chyba: ${(data.errors || []).join(" | ")}`, true);
+        }
+        await loadLimits(false);
+      } catch (err) {
+        setAlertActionMsg(err.message, true);
+      }
+    }
+
+    async function checkAlertsNow() {
+      setAlertActionMsg("Kontroluji aktivní P4 setupy (4H + 1D)...");
+      try {
+        const res = await fetch("/api/alerts/check-now", { method: "POST" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Chyba kontroly.");
+        limitsData = data;
+        renderLimitsPanel();
+        updateAlertsLiveStatus(data.alerts_status);
+        const deliveryErrs = data.delivery_errors || [];
+        if (deliveryErrs.length) {
+          setAlertActionMsg(`Chyba doručení: ${deliveryErrs.join(" | ")}`, true);
+        } else {
+          setAlertActionMsg(data.alerts_sent_now > 0
+            ? `Odesláno ${data.alerts_sent_now} nových upozornění ✓`
+            : "Zkontrolováno ✓ – žádné nové neodeslané alerty.");
+        }
+      } catch (err) {
+        setAlertActionMsg(err.message, true);
+      }
+    }
+
+    async function detectTelegramChatId() {
+      const token = document.getElementById("cfgTgToken").value.trim();
+      if (!token) {
+        setAlertActionMsg("Nejdřív vlož Bot Token od @BotFather.", true);
+        return;
+      }
+      setAlertActionMsg("Hledám tvůj Telegram chat...");
+      try {
+        const res = await fetch("/api/alerts/telegram-detect-chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ bot_token: token }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Chat ID nenalezeno.");
+        document.getElementById("cfgTgChatId").value = data.chat_id;
+        setAlertActionMsg(`Chat ID nalezeno: ${data.chat_id} (${data.label}) ✓`);
+      } catch (err) {
+        setAlertActionMsg(err.message, true);
+      }
+    }
+
+    updateSessions();
+    setInterval(() => {
+      updateSessions();
+      updateNewsCountdown();
+    }, 1000);
+
+    // Každých 5 minut tiše obnovit přehled aktivních limitů a badge nových zón
+    setInterval(() => {
+      loadLimits(false);
+    }, 300000);
+
+    loadActiveInstrument(false);
+    loadLimits(false);
+    loadAlertsConfig();
+    loadForexHub(false);
+  </script>
+</body>
+</html>

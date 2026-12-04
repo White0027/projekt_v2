@@ -1,0 +1,2704 @@
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+import html
+import logging
+from pathlib import Path
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+import yfinance as yf
+import dukascopy_python as duka
+from dukascopy_python import instruments as duka_ins
+import numpy as np
+import pandas as pd
+import math
+import json
+import time
+import threading
+import urllib.error
+import urllib.request
+
+logging.getLogger("dukascopy").setLevel(logging.WARNING)
+
+BASE_DIR = Path(__file__).resolve().parent
+ALERTS_CONFIG_PATH = BASE_DIR / "alerts_config.json"
+ALERTS_STATE_PATH = BASE_DIR / "alerts_state.json"
+
+_WATCHER_STOP = threading.Event()
+_WATCHER_WAKE = threading.Event()
+
+
+@asynccontextmanager
+async def app_lifespan(_app: FastAPI):
+    _WATCHER_STOP.clear()
+    worker = threading.Thread(target=_alert_watcher_loop, name="limit-alert-watcher", daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        _WATCHER_STOP.set()
+        _WATCHER_WAKE.set()
+
+
+app = FastAPI(title="Local Market Toolset", lifespan=app_lifespan)
+
+# Thread-safe TTL cache v paměti s deduplikací souběžných dotazů (chrání před rate-limity a zrychluje UI)
+_CACHE: dict[str, tuple[float, object]] = {}
+_CACHE_LOCK = threading.Lock()
+_INFLIGHT_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_inflight_lock(key: str) -> threading.Lock:
+    with _CACHE_LOCK:
+        lock = _INFLIGHT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _INFLIGHT_LOCKS[key] = lock
+        return lock
+
+
+def cached_call(key: str, ttl_seconds: float, loader, force_refresh: bool = False):
+    if not force_refresh:
+        now = time.monotonic()
+        with _CACHE_LOCK:
+            entry = _CACHE.get(key)
+            if entry is not None and (now - entry[0]) < ttl_seconds:
+                return entry[1]
+
+    key_lock = _get_inflight_lock(key)
+    with key_lock:
+        now = time.monotonic()
+        with _CACHE_LOCK:
+            entry = _CACHE.get(key)
+            if entry is not None:
+                age = now - entry[0]
+                if (not force_refresh and age < ttl_seconds) or (force_refresh and age < 5.0):
+                    return entry[1]
+
+        value = loader()
+        with _CACHE_LOCK:
+            _CACHE[key] = (time.monotonic(), value)
+        return value
+
+
+def get_stale_cache(key: str):
+    with _CACHE_LOCK:
+        entry = _CACHE.get(key)
+        return entry[1] if entry is not None else None
+
+
+# ==============================================================================
+# STRATEGIE P4: AKTIVNÍ 4H + 1D HYBRID (Dukascopy ECN Spot · FTMO/OANDA NY-Close)
+# - 20 FX (MOJE): 1D NY-Close S&D + 1D EMA200 (SL 0 %, TP 1:2R, platnost 180 dnů)
+# - 7 IS-ověřených FX navíc: 4H NY-Close S&D + FVG + BOS + 1D EMA200 (SL 0 %, 50 dnů)
+# - XAUUSD (TOFÍK): Spot XAU/USD · 4H NY-Close Donchian 30/15 Trailing + 1D EMA200 (SL 2×ATR)
+# - US100.CASH (TOFÍK): Spot USATECH.IDX/USD · 4H Vol >= 1.2× + S&D + 1D EMA200 (SL +20 %, TP 1:2R)
+# - BTCUSD (TOFÍK): Manuální Tofík kontext (DXY + Monthly/Weekly + 1H/4H absorpce, CVD v TV)
+# - FTMO $10k Risk Guard (C1): Risk $50 (0,5 %) · Max. 4 aktivní pozice · Same-pair zámek (1D/4H) · Kor. zámek OFF
+# ==============================================================================
+STRATEGY_VERSION = "P4_v2_NY"
+MAX_CONCURRENT_POSITIONS = 4
+RECOMMENDED_RISK_USD = 50
+SAME_PAIR_LOCK = True    # C1: max. 1 aktivní pozice na jednom páru napříč 1D + 4H
+CORR_GROUP_LOCK = False  # C1: tvrdý korelační zámek vypnut (backtest: +30R, 94.2 % MC)
+MAX_ZONE_AGE_DAYS_4H = 50
+MAX_ZONE_AGE_DAYS_1D = 180
+
+# 7 IS-vybraných FX párů ověřených pro 4H FVG + BOS (vedle 1D S&D)
+FX_4H_FB_PAIRS = {"EURCAD", "GBPJPY", "EURJPY", "NZDUSD", "EURCHF", "GBPCHF", "GBPUSD"}
+
+WATCHLIST = [
+    # 7 Majors
+    {"key": "EURUSD",     "yf": "EURUSD=X", "duka": duka_ins.I_EUR_USD,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "GBPUSD",     "yf": "GBPUSD=X", "duka": duka_ins.I_GBP_USD,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "USDJPY",     "yf": "USDJPY=X", "duka": duka_ins.I_USD_JPY,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "USDCHF",     "yf": "USDCHF=X", "duka": duka_ins.I_USD_CHF,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "USDCAD",     "yf": "USDCAD=X", "duka": duka_ins.I_USD_CAD,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "AUDUSD",     "yf": "AUDUSD=X", "duka": duka_ins.I_AUD_USD,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "NZDUSD",     "yf": "NZDUSD=X", "duka": duka_ins.I_NZD_USD,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    # 13 Liquid Crosses
+    {"key": "EURGBP",     "yf": "EURGBP=X", "duka": duka_ins.I_EUR_GBP,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "EURCAD",     "yf": "EURCAD=X", "duka": duka_ins.I_EUR_CAD,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "EURJPY",     "yf": "EURJPY=X", "duka": duka_ins.I_EUR_JPY,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "EURCHF",     "yf": "EURCHF=X", "duka": duka_ins.I_EUR_CHF,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "EURAUD",     "yf": "EURAUD=X", "duka": duka_ins.I_EUR_AUD,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "EURNZD",     "yf": "EURNZD=X", "duka": duka_ins.I_EUR_NZD,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "GBPJPY",     "yf": "GBPJPY=X", "duka": duka_ins.I_GBP_JPY,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "GBPCAD",     "yf": "GBPCAD=X", "duka": duka_ins.I_GBP_CAD,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "GBPAUD",     "yf": "GBPAUD=X", "duka": duka_ins.I_GBP_AUD,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "GBPCHF",     "yf": "GBPCHF=X", "duka": duka_ins.I_GBP_CHF,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "AUDJPY",     "yf": "AUDJPY=X", "duka": duka_ins.I_AUD_JPY,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "AUDCAD",     "yf": "AUDCAD=X", "duka": duka_ins.I_AUD_CAD,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    {"key": "CADJPY",     "yf": "CADJPY=X", "duka": duka_ins.I_CAD_JPY,         "group": "MOJE",  "is_forex": True,  "mode": "fx_p4"},
+    # TOFÍK (Zlato, Nasdaq, BTC)
+    {"key": "XAUUSD",     "yf": "GC=F",     "duka": duka_ins.I_XAU_USD,         "group": "TOFÍK", "is_forex": False, "mode": "xau_donchian"},
+    {"key": "US100.CASH", "yf": "NQ=F",     "duka": duka_ins.I_USATECH_IDX_USD, "group": "TOFÍK", "is_forex": False, "mode": "us100_vol_sd"},
+    {"key": "BTCUSD",     "yf": "BTC-USD",  "duka": duka_ins.I_BTC_USD,         "group": "TOFÍK", "is_forex": False, "mode": "btc_manual"},
+]
+
+MY_FOREX_PAIRS = {item["yf"]: item["key"] for item in WATCHLIST if item["is_forex"]}
+WATCHLIST_BY_YF = {item["yf"]: item for item in WATCHLIST}
+ALLOWED_CALENDAR_COUNTRIES = {"EUR", "USD", "GBP", "JPY", "AUD", "NZD", "CAD", "CHF", "All"}
+
+# Ověřené korelační shluky napříč všemi 20 FX páry (shodné s backtestem P4)
+CORR_GROUPS = {
+    "EURUSD": "USD-EUR", "USDCHF": "USD-EUR", "GBPUSD": "USD-EUR", "EURCHF": "USD-EUR",
+    "USDCAD": "USD-CAD",
+    "EURCAD": "CAD-CROSS", "GBPCAD": "CAD-CROSS", "AUDCAD": "CAD-CROSS",
+    "USDJPY": "JPY", "EURJPY": "JPY", "GBPJPY": "JPY", "AUDJPY": "JPY", "CADJPY": "JPY",
+    "AUDUSD": "AUD-NZD", "NZDUSD": "AUD-NZD",
+    "EURAUD": "AUD-CROSS", "GBPAUD": "AUD-CROSS", "EURNZD": "AUD-CROSS",
+    "EURGBP": "EURGBP",
+    "GBPCHF": "GBPCHF",
+}
+
+
+def get_decimals(symbol: str, price: float) -> int:
+    if symbol.endswith("=X"):
+        return 3 if "JPY" in symbol or price > 50 else 5
+    return 2
+
+
+def get_pip_multiplier(symbol: str) -> tuple[float, str]:
+    if symbol.endswith("=X"):
+        return (100.0 if "JPY" in symbol else 10000.0), "pipů"
+    return 1.0, "b."
+
+
+def format_chart_time(ts: pd.Timestamp, intraday: bool):
+    if intraday:
+        return int((ts - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s"))
+    return ts.strftime("%Y-%m-%d")
+
+
+def normalize_ohlc_df(df: pd.DataFrame, is_forex: bool = False, normalize_date: bool = True) -> pd.DataFrame:
+    if df is None or df.empty:
+        return pd.DataFrame()
+    if isinstance(df.columns, pd.MultiIndex):
+        df = df.droplevel(-1, axis=1)
+    required = ["Open", "High", "Low", "Close"]
+    if not all(col in df.columns for col in required):
+        return pd.DataFrame()
+    cols = required + (["Volume"] if "Volume" in df.columns else [])
+    out = df[cols].dropna(subset=required).copy()
+    if out.empty:
+        return out
+    idx = pd.to_datetime(out.index)
+    if idx.tz is not None:
+        idx = idx.tz_convert("UTC").tz_localize(None) if not normalize_date else idx.tz_localize(None)
+    if normalize_date:
+        idx = idx.normalize()
+    out.index = idx
+    out = out[~out.index.duplicated(keep="last")].sort_index()
+
+    flat_body_ratio = float((out["Open"] == out["Close"]).mean())
+    if is_forex or flat_body_ratio > 0.4:
+        out["Open"] = out["Close"].shift(1).fillna(out["Open"])
+        out["High"] = out[["High", "Open", "Close"]].max(axis=1)
+        out["Low"] = out[["Low", "Open", "Close"]].min(axis=1)
+
+    return out
+
+
+def current_ftmo_date():
+    """Aktuální obchodní datum na serveru FTMO / OANDA (přelom dne v 17:00 America/New_York = 00:00 FTMO)."""
+    ny_now = pd.Timestamp(datetime.now(timezone.utc)).tz_convert("America/New_York")
+    return (ny_now + pd.Timedelta(hours=7)).date()
+
+
+def _is_last_candle_open(df: pd.DataFrame, timeframe: str, ny_close: bool = True) -> bool:
+    """Zjistí, zda je poslední svíčka v DataFramu stále rozpracovaná (nedokončená), nebo už plně uzavřená."""
+    if df is None or df.empty:
+        return True
+    now_utc = pd.Timestamp(datetime.now(timezone.utc))
+    last_ts = pd.Timestamp(df.index[-1])
+    if timeframe == "1D":
+        ref_today = current_ftmo_date() if ny_close else now_utc.date()
+        return last_ts.date() >= ref_today
+    last_utc = last_ts.tz_localize("UTC") if last_ts.tz is None else last_ts.tz_convert("UTC")
+    if ny_close:
+        now_bucket = (now_utc.tz_convert("America/New_York") + pd.Timedelta(hours=7)).tz_localize(None).floor("4h")
+        last_bucket = (last_utc.tz_convert("America/New_York") + pd.Timedelta(hours=7)).tz_localize(None).floor("4h")
+        return last_bucket >= now_bucket
+    return last_utc.tz_localize(None).floor("4h") >= now_utc.tz_localize(None).floor("4h")
+
+
+def resample_ohlcv_1d(df_1h: pd.DataFrame, ny_close: bool = True) -> pd.DataFrame:
+    """
+    Složí 1H svíčky (UTC) do 1D denních svíček.
+    ny_close=True (výchozí pro FX, Zlato, US100): zarovná 1D svíčky přesně podle
+    FTMO MT5 / OANDA New York Close (17:00 America/New_York = 00:00 FTMO Server time,
+    tj. GMT+2 v zimě / GMT+3 v létě -> 23:00 CET/CEST, 5 plných 24h svíček Po–Pá vč. nedělního openu).
+    """
+    if df_1h is None or df_1h.empty:
+        return pd.DataFrame()
+    agg = {"Open": "first", "High": "max", "Low": "min", "Close": "last"}
+    if "Volume" in df_1h.columns:
+        agg["Volume"] = "sum"
+    if not ny_close:
+        return df_1h.resample("1D").agg(agg).dropna(subset=["Open", "High", "Low", "Close"])
+
+    tmp = df_1h.copy()
+    utc_idx = pd.to_datetime(tmp.index)
+    if utc_idx.tz is None:
+        utc_idx = utc_idx.tz_localize("UTC")
+    else:
+        utc_idx = utc_idx.tz_convert("UTC")
+    ny_idx = utc_idx.tz_convert("America/New_York")
+    # 17:00 NY Close + 7h = 00:00 FTMO Server datum (automaticky řeší letní/zimní čas!)
+    ftmo_date = (ny_idx + pd.Timedelta(hours=7)).tz_localize(None).floor("1D")
+    tmp["_bucket"] = ftmo_date
+    grouped = tmp.groupby("_bucket", sort=True).agg(agg).dropna(subset=["Open", "High", "Low", "Close"])
+    grouped = grouped[grouped.index.day_of_week < 5]
+    grouped.index.name = None
+    return grouped.sort_index()
+
+
+def resample_ohlcv_4h(df_1h: pd.DataFrame, ny_close: bool = True) -> pd.DataFrame:
+    """
+    Složí 1H svíčky (UTC) do 4H svíček.
+    ny_close=True (výchozí pro FX, Zlato, US100): zarovná 4H svíčky přesně podle
+    FTMO MT5 / OANDA New York Close (GMT+2 v zimě / GMT+3 v létě -> vždy 23, 03, 07, 11, 15, 19 CET/CEST).
+    """
+    if df_1h is None or df_1h.empty:
+        return pd.DataFrame()
+    agg = {"Open": "first", "High": "max", "Low": "min", "Close": "last"}
+    if "Volume" in df_1h.columns:
+        agg["Volume"] = "sum"
+    if not ny_close:
+        return df_1h.resample("4h").agg(agg).dropna(subset=["Open", "High", "Low", "Close"])
+
+    tmp = df_1h.copy()
+    utc_idx = pd.to_datetime(tmp.index)
+    if utc_idx.tz is None:
+        utc_idx = utc_idx.tz_localize("UTC")
+    else:
+        utc_idx = utc_idx.tz_convert("UTC")
+    ny_idx = utc_idx.tz_convert("America/New_York")
+    # 17:00 NY Close + 7h = 00:00 FTMO Server time (automaticky řeší letní/zimní čas!)
+    ftmo_bucket = (ny_idx + pd.Timedelta(hours=7)).tz_localize(None).floor("4h")
+    tmp["_bucket"] = ftmo_bucket
+    tmp["_utc_ts"] = utc_idx.tz_localize(None)
+    agg_with_ts = {**agg, "_utc_ts": "first"}
+    grouped = tmp.groupby("_bucket", sort=True).agg(agg_with_ts)
+    grouped = grouped.dropna(subset=["Open", "High", "Low", "Close"])
+    grouped.index = pd.DatetimeIndex(grouped.pop("_utc_ts"))
+    return grouped.sort_index()
+
+
+def fetch_dukascopy_ohlcv(duka_sym: str, unit: str, days: int, drop_weekend: bool = False) -> pd.DataFrame:
+    now_utc = datetime.now(timezone.utc)
+    start_utc = now_utc - timedelta(days=days)
+    t_unit = duka.TimeUnit.DAY if unit == "1d" else duka.TimeUnit.HOUR
+    candles = None
+    last_err = None
+    for attempt in range(3):
+        try:
+            candles = duka.fetch_candles(
+                instrument=duka_sym,
+                interval=1,
+                time_unit=t_unit,
+                offer_side=duka.OfferSide.BID,
+                start=start_utc,
+                end=now_utc,
+            )
+            break
+        except Exception as e:
+            last_err = e
+            if attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
+    if candles is None:
+        if last_err is not None:
+            raise last_err
+        return pd.DataFrame()
+    raw = duka.to_dataframe(candles)
+    if raw is None or raw.empty:
+        return pd.DataFrame()
+    df = raw.rename(columns={
+        "open": "Open",
+        "high": "High",
+        "low": "Low",
+        "close": "Close",
+        "volume": "Volume",
+    })
+    cols = [c for c in ["Open", "High", "Low", "Close", "Volume"] if c in df.columns]
+    df = df[cols].dropna(subset=["Open", "High", "Low", "Close"]).copy()
+    idx = pd.to_datetime(df.index)
+    if idx.tz is not None:
+        idx = idx.tz_convert("UTC").tz_localize(None)
+    if unit == "1d":
+        idx = idx.normalize()
+    df.index = idx
+    df = df[~df.index.duplicated(keep="last")].sort_index()
+    if drop_weekend and unit == "1d":
+        df = df[df.index.day_of_week < 5]
+    return df
+
+
+DUKA_1H_HISTORY_DAYS = 650  # ~465 obchodních dnů (>2.3× EMA200 a >3.5× 180d S&D okno, 1 společné stažení pro 1D i 4H)
+
+
+def _fetch_dukascopy_1h_shared(symbol: str, duka_sym: str, force_refresh: bool = False) -> pd.DataFrame:
+    cache_key = f"duka_1h_shared:{symbol}"
+    if force_refresh:
+        # Zabránit dvojímu stažení stejného symbolu během jednoho souběžného refresh cyklu (1D + 4H)
+        with _CACHE_LOCK:
+            entry = _CACHE.get(cache_key)
+            if entry is not None and (time.monotonic() - entry[0]) < 5.0:
+                return entry[1]
+
+    def _load():
+        df_h = fetch_dukascopy_ohlcv(duka_sym, unit="1h", days=DUKA_1H_HISTORY_DAYS, drop_weekend=False)
+        if len(df_h) < 200:
+            raise RuntimeError(f"Dukascopy vrátilo nedostatek 1H dat pro '{symbol}' ({len(df_h)} svíček).")
+        return df_h
+
+    return cached_call(cache_key, ttl_seconds=300, loader=_load, force_refresh=force_refresh)
+
+
+def fetch_ticker_history(symbol: str, force_refresh: bool = False, allow_yf_fallback: bool = False) -> pd.DataFrame:
+    is_forex = symbol.endswith("=X")
+    meta = WATCHLIST_BY_YF.get(symbol)
+    duka_sym = meta.get("duka") if meta else None
+
+    if duka_sym:
+        try:
+            df_1h = _fetch_dukascopy_1h_shared(symbol, duka_sym, force_refresh=force_refresh)
+            df_d = resample_ohlcv_1d(df_1h, ny_close=(symbol != "BTC-USD"))
+            if len(df_d) < 30:
+                raise RuntimeError(f"Nedostatek 1D NY-Close svíček pro '{symbol}' ({len(df_d)}).")
+            return df_d
+        except Exception as e:
+            if not allow_yf_fallback:
+                raise HTTPException(status_code=502, detail=f"Chyba při stahování Dukascopy dat pro '{symbol}': {e}")
+
+    def _load_yf():
+        ticker = yf.Ticker(symbol)
+        raw = ticker.history(period="2y")
+        df_y = normalize_ohlc_df(raw, is_forex=is_forex, normalize_date=True)
+        if df_y.empty:
+            raise RuntimeError(f"Žádná 1D data pro '{symbol}'.")
+        return df_y
+
+    try:
+        return cached_call(f"history_yf:{symbol}", ttl_seconds=600, loader=_load_yf, force_refresh=force_refresh)
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Chyba při stahování dat pro '{symbol}': {e}")
+
+
+def fetch_ticker_1h(symbol: str, force_refresh: bool = False, allow_yf_fallback: bool = False) -> pd.DataFrame:
+    is_forex = symbol.endswith("=X")
+    meta = WATCHLIST_BY_YF.get(symbol)
+    duka_sym = meta.get("duka") if meta else None
+
+    if duka_sym:
+        try:
+            df_1h = _fetch_dukascopy_1h_shared(symbol, duka_sym, force_refresh=force_refresh)
+            cutoff = df_1h.index[-1] - pd.Timedelta(days=95)
+            df_recent = df_1h[df_1h.index >= cutoff]
+            if len(df_recent) < 40:
+                raise RuntimeError(f"Dukascopy vrátilo nedostatek 1H dat pro '{symbol}' ({len(df_recent)} svíček).")
+            return df_recent
+        except Exception:
+            if not allow_yf_fallback:
+                return pd.DataFrame()
+
+    def _load_yf():
+        ticker = yf.Ticker(symbol)
+        raw = ticker.history(period="60d", interval="1h")
+        df_y = normalize_ohlc_df(raw, is_forex=is_forex, normalize_date=False)
+        if df_y.empty:
+            raise RuntimeError(f"Žádná 1H data pro '{symbol}'.")
+        return df_y
+
+    try:
+        return cached_call(f"history_1h_yf:{symbol}", ttl_seconds=300, loader=_load_yf, force_refresh=force_refresh)
+    except Exception:
+        return pd.DataFrame()
+
+
+def compute_atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
+    h, l, c = df["High"], df["Low"], df["Close"]
+    prev_c = c.shift(1)
+    tr = pd.concat([(h - l).abs(), (h - prev_c).abs(), (l - prev_c).abs()], axis=1).max(axis=1)
+    return tr.ewm(alpha=1.0 / period, adjust=False).mean()
+
+
+def compute_ema_direction(series: pd.Series, fast: int = 20, slow: int = 50) -> str | None:
+    s = series.dropna()
+    if len(s) < slow:
+        return None
+    price = float(s.iloc[-1])
+    e_fast = float(s.ewm(span=fast, adjust=False).mean().iloc[-1])
+    e_slow = float(s.ewm(span=slow, adjust=False).mean().iloc[-1])
+    if price > e_fast and price > e_slow:
+        return "up"
+    if price < e_fast and price < e_slow:
+        return "down"
+    return "flat"
+
+
+def compute_d1_ema200_bias(df_daily: pd.DataFrame, ny_close: bool = True) -> str:
+    """
+    Hlavní 1D konfirmace (Close vs. EMA 200) z poslední UZAVŘENÉ denní svíčky.
+    Pro FX, Zlato a US100 (ny_close=True) se řídí přesným FTMO / OANDA přelomem dne v 17:00 NY (23:00 CET/CEST).
+    Brání intraday přeblikávání trendu během dne, když cena osciluje kolem EMA 200.
+    """
+    if df_daily is None or len(df_daily) < 20:
+        return "LONG"
+    c = df_daily["Close"].dropna()
+    if len(c) < 2:
+        return "LONG"
+    ema_s = c.ewm(span=200, adjust=False).mean()
+    ref_today = current_ftmo_date() if ny_close else datetime.now(timezone.utc).date()
+    use_idx = -2 if (pd.Timestamp(c.index[-1]).date() >= ref_today and len(c) >= 2) else -1
+    return "LONG" if float(c.iloc[use_idx]) >= float(ema_s.iloc[use_idx]) else "SHORT"
+
+
+def serialize_candles(df: pd.DataFrame, decimals: int, intraday: bool) -> list[dict]:
+    if df is None or df.empty:
+        return []
+    return [
+        {
+            "time": format_chart_time(idx, intraday=intraday),
+            "open": round(float(row["Open"]), decimals),
+            "high": round(float(row["High"]), decimals),
+            "low": round(float(row["Low"]), decimals),
+            "close": round(float(row["Close"]), decimals),
+        }
+        for idx, row in df.iterrows()
+    ]
+
+
+# ==============================================================================
+# 1. SUPPLY & DEMAND (POI) – 1D DAILY S&D, 4H FVG+BOS A US100 VOL 1.2× S&D
+# ==============================================================================
+def detect_fresh_sd_zones(
+    df: pd.DataFrame,
+    symbol: str,
+    decimals: int,
+    timeframe: str,
+    sl_buffer: float = 0.0,
+    min_vol_mult: float = 0.0,
+    d1_bias: str | None = None,
+    max_age_days: int | None = None,
+    require_fvg: bool = False,
+    require_bos: bool = False,
+    bos_lookback: int = 10,
+) -> dict:
+    mult, unit = get_pip_multiplier(symbol)
+    intraday = timeframe == "4H"
+    eff_max_age = max_age_days if max_age_days is not None else (MAX_ZONE_AGE_DAYS_4H if intraday else MAX_ZONE_AGE_DAYS_1D)
+    empty_res = {
+        "timeframe": timeframe,
+        "demand": None,
+        "supply": None,
+        "rr_long_to_supply": None,
+        "rr_short_to_demand": None,
+        "nearest_side": None,
+        "nearest_dist": None,
+        "near_zone": False,
+        "d1_bias": d1_bias,
+        "default_sl_buffer": sl_buffer,
+        "vol_filtered": min_vol_mult > 0,
+        "fvg_bos_filtered": bool(require_fvg and require_bos),
+        "max_age_days": eff_max_age,
+        "all_aligned_zones": [],
+        "unit": unit,
+    }
+    if df is None or len(df) < 30:
+        return empty_res
+
+    sub = df.tail(340 if intraday else 300).copy()
+    atr_s = compute_atr(sub, 14)
+    opens = sub["Open"].to_numpy(dtype=float)
+    highs = sub["High"].to_numpy(dtype=float)
+    lows = sub["Low"].to_numpy(dtype=float)
+    closes = sub["Close"].to_numpy(dtype=float)
+    atrs = atr_s.to_numpy(dtype=float)
+    vols = sub["Volume"].to_numpy(dtype=float) if "Volume" in sub.columns else np.zeros(len(sub))
+    vol_sma = pd.Series(vols).rolling(20, min_periods=10).mean().to_numpy(dtype=float)
+    dates = sub.index
+    n = len(sub)
+    curr_price = float(closes[-1])
+    curr_atr = float(atrs[-1]) if (math.isfinite(atrs[-1]) and atrs[-1] > 0) else 0.0
+
+    bodies = np.abs(closes - opens)
+    ranges = np.maximum(highs - lows, 1e-12)
+    body_ratios = bodies / ranges
+
+    suffix_min_low = np.minimum.accumulate(lows[::-1])[::-1]
+    suffix_max_high = np.maximum.accumulate(highs[::-1])[::-1]
+
+    fresh_demands = []
+    fresh_supplies = []
+
+    # Zjistit skutečnou poslední UZAVŘENOU svíčku (v :07 po close Dukascopy ještě nemusí mít novou rozdělanou svíčku)
+    last_is_open = _is_last_candle_open(sub, timeframe=timeframe, ny_close=(symbol != "BTC-USD"))
+    last_closed_idx = (n - 2) if last_is_open else (n - 1)
+    # Pokud vyžadujeme FVG, potřebujeme po Leg-Out svíčce i uzavřenou potvrzovací svíčku i+1 (bez lookaheadu!)
+    last_leg_end = last_closed_idx if require_fvg else (last_closed_idx + 1)
+    for i in range(max(15, bos_lookback + 1), last_leg_end):
+        age_days = round(max(0.0, float((dates[-1] - dates[i]).total_seconds() / 86400.0)), 1)
+        if eff_max_age is not None and age_days > eff_max_age:
+            continue
+
+        atr_i = atrs[i - 1]
+        if not math.isfinite(atr_i) or atr_i <= 0:
+            continue
+
+        if not ((bodies[i] >= 1.35 * atr_i) and (body_ratios[i] >= 0.52)):
+            continue
+
+        if min_vol_mult > 0:
+            if not (math.isfinite(vol_sma[i - 1]) and vol_sma[i - 1] > 0 and vols[i] >= min_vol_mult * vol_sma[i - 1]):
+                continue
+
+        is_bull_legout = closes[i] > opens[i]
+
+        has_bos = bool(
+            (closes[i] > float(np.max(highs[i - bos_lookback : i])))
+            if is_bull_legout
+            else (closes[i] < float(np.min(lows[i - bos_lookback : i])))
+        )
+        if require_bos and not has_bos:
+            continue
+
+        has_fvg = False
+        if i + 1 <= last_closed_idx:
+            has_fvg = bool((lows[i + 1] > highs[i - 1]) if is_bull_legout else (highs[i + 1] < lows[i - 1]))
+        if require_fvg and not has_fvg:
+            continue
+
+        base_end = i - 1
+        if not ((body_ratios[base_end] <= 0.60) or (bodies[base_end] <= 0.85 * atr_i)):
+            continue
+
+        base_start = base_end
+        cur_high = float(highs[base_end])
+        cur_low = float(lows[base_end])
+        for k in range(base_end - 1, max(-1, i - 7), -1):
+            if not ((body_ratios[k] <= 0.60) or (bodies[k] <= 0.85 * atr_i)):
+                break
+            cand_high = max(cur_high, float(highs[k]))
+            cand_low = min(cur_low, float(lows[k]))
+            if (cand_high - cand_low) > 2.2 * atr_i:
+                break
+            cur_high, cur_low = cand_high, cand_low
+            base_start = k
+
+        base_len = base_end - base_start + 1
+        if base_len < 1 or base_len > 6:
+            continue
+
+        b_opens = opens[base_start : base_end + 1]
+        b_closes = closes[base_start : base_end + 1]
+        b_highs = highs[base_start : base_end + 1]
+        b_lows = lows[base_start : base_end + 1]
+
+        leg_vol_mult = round(float(vols[i] / vol_sma[i - 1]), 1) if (math.isfinite(vol_sma[i - 1]) and vol_sma[i - 1] > 0) else None
+        days_left = round(max(0.0, float(eff_max_age) - age_days), 1) if eff_max_age is not None else None
+        expires_at = (dates[i] + pd.Timedelta(days=int(eff_max_age))).strftime("%Y-%m-%d") if eff_max_age is not None else None
+
+        if is_bull_legout:
+            proximal = float(max(b_opens.max(), b_closes.max()))
+            distal = float(min(b_lows.min(), lows[i]))
+            width = proximal - distal
+            if width <= 0 or width > 2.8 * atr_i or proximal >= curr_price:
+                continue
+            if i + 1 < n and suffix_min_low[i + 1] <= proximal:
+                continue
+
+            sl_price = distal - sl_buffer * width
+            risk = proximal - sl_price
+            tp_2r = proximal + 2.0 * risk
+            dist_raw = curr_price - proximal
+
+            fresh_demands.append({
+                "type": "DEMAND",
+                "direction": "LONG",
+                "with_d1_trend": (d1_bias == "LONG") if d1_bias else True,
+                "has_fvg": has_fvg,
+                "has_bos": has_bos,
+                "entry": round(proximal, decimals),
+                "proximal": round(proximal, decimals),
+                "distal": round(distal, decimals),
+                "sl": round(sl_price, decimals),
+                "tp_2r": round(tp_2r, decimals),
+                "risk_size": round(risk * mult, 1),
+                "width": round(width * mult, 1),
+                "distance": round(dist_raw * mult, 1),
+                "distance_pct": round((dist_raw / curr_price) * 100.0, 2) if curr_price > 0 else 0.0,
+                "distance_atr": round(dist_raw / curr_atr, 2) if curr_atr > 0 else 99.0,
+                "bars_ago": int(n - 1 - i),
+                "age_days": age_days,
+                "days_left": days_left,
+                "expires_at": expires_at,
+                "base_candles": int(base_len),
+                "leg_vol_mult": leg_vol_mult,
+                "start_time": format_chart_time(dates[base_start], intraday=intraday),
+                "created_at": dates[i].strftime("%Y-%m-%d %H:%M" if intraday else "%Y-%m-%d"),
+            })
+        else:
+            proximal = float(min(b_opens.min(), b_closes.min()))
+            distal = float(max(b_highs.max(), highs[i]))
+            width = distal - proximal
+            if width <= 0 or width > 2.8 * atr_i or proximal <= curr_price:
+                continue
+            if i + 1 < n and suffix_max_high[i + 1] >= proximal:
+                continue
+
+            sl_price = distal + sl_buffer * width
+            risk = sl_price - proximal
+            tp_2r = proximal - 2.0 * risk
+            dist_raw = proximal - curr_price
+
+            fresh_supplies.append({
+                "type": "SUPPLY",
+                "direction": "SHORT",
+                "with_d1_trend": (d1_bias == "SHORT") if d1_bias else True,
+                "has_fvg": has_fvg,
+                "has_bos": has_bos,
+                "entry": round(proximal, decimals),
+                "proximal": round(proximal, decimals),
+                "distal": round(distal, decimals),
+                "sl": round(sl_price, decimals),
+                "tp_2r": round(tp_2r, decimals),
+                "risk_size": round(risk * mult, 1),
+                "width": round(width * mult, 1),
+                "distance": round(dist_raw * mult, 1),
+                "distance_pct": round((dist_raw / curr_price) * 100.0, 2) if curr_price > 0 else 0.0,
+                "distance_atr": round(dist_raw / curr_atr, 2) if curr_atr > 0 else 99.0,
+                "bars_ago": int(n - 1 - i),
+                "age_days": age_days,
+                "days_left": days_left,
+                "expires_at": expires_at,
+                "base_candles": int(base_len),
+                "leg_vol_mult": leg_vol_mult,
+                "start_time": format_chart_time(dates[base_start], intraday=intraday),
+                "created_at": dates[i].strftime("%Y-%m-%d %H:%M" if intraday else "%Y-%m-%d"),
+            })
+
+    nearest_demand = min(fresh_demands, key=lambda z: z["distance"]) if fresh_demands else None
+    nearest_supply = min(fresh_supplies, key=lambda z: z["distance"]) if fresh_supplies else None
+
+    rr_long, rr_short = None, None
+    if nearest_demand and nearest_supply:
+        reward = nearest_supply["entry"] - nearest_demand["entry"]
+        risk_long = nearest_demand["entry"] - nearest_demand["sl"]
+        risk_short = nearest_supply["sl"] - nearest_supply["entry"]
+        if reward > 0 and risk_long > 0:
+            rr_long = round(reward / risk_long, 2)
+        if reward > 0 and risk_short > 0:
+            rr_short = round(reward / risk_short, 2)
+
+    if nearest_demand:
+        nearest_demand["tp_poi"] = nearest_supply["entry"] if nearest_supply else None
+        nearest_demand["rr_to_poi"] = rr_long
+    if nearest_supply:
+        nearest_supply["tp_poi"] = nearest_demand["entry"] if nearest_demand else None
+        nearest_supply["rr_to_poi"] = rr_short
+
+    # Prioritizovat zónu ve směru 1D EMA200 trendu (ověřený filtr!)
+    aligned_zone = None
+    if d1_bias == "LONG" and nearest_demand:
+        aligned_zone = ("DEMAND", nearest_demand)
+    elif d1_bias == "SHORT" and nearest_supply:
+        aligned_zone = ("SUPPLY", nearest_supply)
+
+    if aligned_zone:
+        nearest_side = aligned_zone[0]
+        nearest_dist = aligned_zone[1]["distance"]
+        nearest_atr_dist = aligned_zone[1]["distance_atr"]
+    elif nearest_demand and nearest_supply:
+        if nearest_demand["distance"] <= nearest_supply["distance"]:
+            nearest_side, nearest_dist, nearest_atr_dist = "DEMAND", nearest_demand["distance"], nearest_demand["distance_atr"]
+        else:
+            nearest_side, nearest_dist, nearest_atr_dist = "SUPPLY", nearest_supply["distance"], nearest_supply["distance_atr"]
+    elif nearest_demand:
+        nearest_side, nearest_dist, nearest_atr_dist = "DEMAND", nearest_demand["distance"], nearest_demand["distance_atr"]
+    elif nearest_supply:
+        nearest_side, nearest_dist, nearest_atr_dist = "SUPPLY", nearest_supply["distance"], nearest_supply["distance_atr"]
+    else:
+        nearest_side, nearest_dist, nearest_atr_dist = None, None, 99.0
+
+    all_aligned = fresh_demands if d1_bias == "LONG" else (fresh_supplies if d1_bias == "SHORT" else (fresh_demands + fresh_supplies))
+
+    return {
+        "timeframe": timeframe,
+        "demand": nearest_demand,
+        "supply": nearest_supply,
+        "all_aligned_zones": all_aligned,
+        "rr_long_to_supply": rr_long,
+        "rr_short_to_demand": rr_short,
+        "nearest_side": nearest_side,
+        "nearest_dist": nearest_dist,
+        "near_zone": bool(nearest_side and nearest_atr_dist <= 1.2),
+        "d1_bias": d1_bias,
+        "default_sl_buffer": sl_buffer,
+        "vol_filtered": min_vol_mult > 0,
+        "fvg_bos_filtered": bool(require_fvg and require_bos),
+        "max_age_days": eff_max_age,
+        "unit": unit,
+    }
+
+
+# ==============================================================================
+# 2. TORITRADES 4H TRENDLINE DETEKTOR (A+ BONUS KONFLUENCE)
+# ==============================================================================
+def detect_toritrades_4h_trendline(df_4h: pd.DataFrame, symbol: str, decimals: int) -> dict | None:
+    if df_4h is None or len(df_4h) < 40:
+        return None
+
+    sub = df_4h.tail(220).copy()
+    highs = sub["High"].to_numpy(dtype=float)
+    lows = sub["Low"].to_numpy(dtype=float)
+    closes = sub["Close"].to_numpy(dtype=float)
+    dates = sub.index
+    atr_s = compute_atr(sub, 14)
+    atr = float(atr_s.iloc[-1])
+    if not math.isfinite(atr) or atr <= 0:
+        return None
+
+    mult, unit = get_pip_multiplier(symbol)
+    n = len(sub)
+    curr_close = float(closes[-1])
+    prev_close = float(closes[-2]) if n >= 2 else curr_close
+
+    pivot_highs = [i for i in range(3, n - 3) if highs[i] >= highs[i - 3 : i + 4].max()]
+    pivot_lows = [i for i in range(3, n - 3) if lows[i] <= lows[i - 3 : i + 4].min()]
+
+    def find_best_line(pivots: list[int], prices: np.ndarray, is_support: bool):
+        best = None
+        tol = 0.28 * atr
+        recent = pivots[-14:]
+        for a_idx in range(len(recent)):
+            for b_idx in range(a_idx + 1, len(recent)):
+                i1, i2 = recent[a_idx], recent[b_idx]
+                if (i2 - i1) < 6 or (n - 1 - i1) < 18:
+                    continue
+                slope = (prices[i2] - prices[i1]) / (i2 - i1)
+                if is_support and slope <= 0:
+                    continue
+                if not is_support and slope >= 0:
+                    continue
+                if abs(slope) > 0.45 * atr:
+                    continue
+
+                violated = False
+                for k in range(i1 + 1, max(i1 + 1, n - 3)):
+                    line_val = prices[i1] + slope * (k - i1)
+                    if is_support and closes[k] < line_val - 0.35 * atr:
+                        violated = True
+                        break
+                    if not is_support and closes[k] > line_val + 0.35 * atr:
+                        violated = True
+                        break
+                if violated:
+                    continue
+
+                taps = []
+                for p in recent:
+                    if p < i1:
+                        continue
+                    line_val = prices[i1] + slope * (p - i1)
+                    if abs(prices[p] - line_val) <= tol:
+                        if not taps or (p - taps[-1]) >= 6:
+                            taps.append(p)
+                if len(taps) < 3:
+                    continue
+
+                line_now = prices[i1] + slope * ((n - 1) - i1)
+                line_prev = prices[i1] + slope * ((n - 2) - i1)
+                dist_raw = abs(curr_close - line_now)
+
+                if is_support:
+                    if curr_close < line_now and prev_close >= line_prev - 0.1 * atr:
+                        status, status_label, bias_dir, priority = "break_down", "Průraz TL ↓", "SHORT", 3
+                    elif dist_raw <= 0.65 * atr and curr_close >= line_now:
+                        status, status_label, bias_dir, priority = "test_support", "Testuje TL ↑", "LONG", 2
+                    elif curr_close < line_now:
+                        continue
+                    else:
+                        status, status_label, bias_dir, priority = "active_support", "Aktivní TL ↑", "LONG", 1
+                else:
+                    if curr_close > line_now and prev_close <= line_prev + 0.1 * atr:
+                        status, status_label, bias_dir, priority = "break_up", "Průraz TL ↑", "LONG", 3
+                    elif dist_raw <= 0.65 * atr and curr_close <= line_now:
+                        status, status_label, bias_dir, priority = "test_resistance", "Testuje TL ↓", "SHORT", 2
+                    elif curr_close > line_now:
+                        continue
+                    else:
+                        status, status_label, bias_dir, priority = "active_resistance", "Aktivní TL ↓", "SHORT", 1
+
+                score = (priority, len(taps), -dist_raw)
+                if best is None or score > best["score"]:
+                    line_points = [
+                        {
+                            "time": format_chart_time(dates[k], intraday=True),
+                            "value": round(float(prices[i1] + slope * (k - i1)), decimals),
+                        }
+                        for k in range(i1, n)
+                    ]
+                    tap_times = [format_chart_time(dates[p], intraday=True) for p in taps]
+                    best = {
+                        "score": score,
+                        "kind": "support" if is_support else "resistance",
+                        "bias_dir": bias_dir,
+                        "taps": len(taps),
+                        "span_bars": int(n - 1 - i1),
+                        "line_price": round(float(line_now), decimals),
+                        "distance": round(float(dist_raw * mult), 1),
+                        "unit": unit,
+                        "status": status,
+                        "status_label": status_label,
+                        "line_points": line_points,
+                        "tap_times": tap_times,
+                    }
+        return best
+
+    sup = find_best_line(pivot_lows, lows, is_support=True)
+    res = find_best_line(pivot_highs, highs, is_support=False)
+    candidates = [x for x in (sup, res) if x is not None]
+    if not candidates:
+        return None
+    best = max(candidates, key=lambda x: x["score"])
+    best.pop("score", None)
+    return best
+
+
+# ==============================================================================
+# 3. LIKVIDITA: PDH / PDL / PWH / PWL (+ PMH / PML JEN PRO TOFÍK)
+# ==============================================================================
+def compute_liquidity_levels(df: pd.DataFrame, symbol: str, decimals: int, include_monthly: bool = False) -> dict | None:
+    if df is None or len(df) < 3:
+        return None
+
+    last_date = df.index[-1]
+    curr_close = float(df["Close"].iloc[-1])
+    curr_high = float(df["High"].iloc[-1])
+    curr_low = float(df["Low"].iloc[-1])
+    mult, unit = get_pip_multiplier(symbol)
+
+    pdh = float(df["High"].iloc[-2])
+    pdl = float(df["Low"].iloc[-2])
+
+    curr_monday = last_date - pd.Timedelta(days=int(last_date.day_of_week))
+    prev_monday = curr_monday - pd.Timedelta(days=7)
+    prev_week = df[(df.index >= prev_monday) & (df.index < curr_monday)]
+    if prev_week.empty:
+        prev_week = df[df.index < curr_monday].tail(5)
+
+    pwh = float(prev_week["High"].max()) if not prev_week.empty else None
+    pwl = float(prev_week["Low"].min()) if not prev_week.empty else None
+
+    pmh, pml = None, None
+    if include_monthly:
+        curr_month_start = last_date.replace(day=1)
+        prev_month_end = curr_month_start - pd.Timedelta(days=1)
+        prev_month_start = prev_month_end.replace(day=1)
+        prev_month = df[(df.index >= prev_month_start) & (df.index < curr_month_start)]
+        if not prev_month.empty:
+            pmh = float(prev_month["High"].max())
+            pml = float(prev_month["Low"].min())
+
+    def level_entry(name: str, val: float | None, is_high: bool):
+        if val is None or not math.isfinite(val):
+            return None
+        dist_raw = curr_close - val
+        dist = round(dist_raw * mult, 1)
+        swept = (curr_high > val) if is_high else (curr_low < val)
+        broken = (curr_close > val) if is_high else (curr_close < val)
+        return {
+            "name": name,
+            "price": round(val, decimals),
+            "distance": dist,
+            "abs_distance": round(abs(dist_raw) * mult, 1),
+            "swept": swept,
+            "broken": broken,
+        }
+
+    levels = {
+        "pdh": level_entry("PDH", pdh, True),
+        "pdl": level_entry("PDL", pdl, False),
+        "pwh": level_entry("PWH", pwh, True),
+        "pwl": level_entry("PWL", pwl, False),
+        "pmh": level_entry("PMH", pmh, True) if include_monthly else None,
+        "pml": level_entry("PML", pml, False) if include_monthly else None,
+        "include_monthly": include_monthly,
+        "current_price": round(curr_close, decimals),
+        "decimals": decimals,
+        "unit": unit,
+    }
+
+    tags = []
+    if include_monthly:
+        if levels["pmh"] and levels["pmh"]["swept"]:
+            tags.append("Nad PMH ↑" if levels["pmh"]["broken"] else "Výběr PMH")
+        elif levels["pml"] and levels["pml"]["swept"]:
+            tags.append("Pod PML ↓" if levels["pml"]["broken"] else "Výběr PML")
+    if levels["pwh"] and levels["pwh"]["swept"]:
+        tags.append("Nad PWH ↑" if levels["pwh"]["broken"] else "Výběr PWH")
+    elif levels["pwl"] and levels["pwl"]["swept"]:
+        tags.append("Pod PWL ↓" if levels["pwl"]["broken"] else "Výběr PWL")
+    if levels["pdh"] and levels["pdh"]["swept"]:
+        tags.append("Nad PDH ↑" if levels["pdh"]["broken"] else "Výběr PDH")
+    elif levels["pdl"] and levels["pdl"]["swept"]:
+        tags.append("Pod PDL ↓" if levels["pdl"]["broken"] else "Výběr PDL")
+
+    levels["sweep_tags"] = tags[:2]
+    return levels
+
+
+# ==============================================================================
+# 4. XAUUSD SPOT 4H DONCHIAN 30/15 TRAILING + 1D EMA200 (P4 VÍTĚZNÝ MOTOR ZLATA)
+# ==============================================================================
+def detect_donchian_setup(
+    df_4h: pd.DataFrame,
+    df_daily: pd.DataFrame,
+    d1_bias: str,
+    decimals: int,
+    entry_lb: int = 30,
+    exit_lb: int = 15,
+    atr_sl_mult: float = 2.0,
+) -> dict | None:
+    """
+    1H-verifikovaná trend-following strategie pro Spot XAUUSD (+54.2R / 3Y, PF 3.39, DD 4.0R):
+    - Vstup: uzavřená 4H NY-Close svíčka zavře nad 30-bar High (při 1D > EMA200) nebo pod 30-bar Low (při 1D < EMA200)
+    - Počáteční SL: 2.0× 4H ATR
+    - Výstup: 15-bar Donchian Trailing Stop (posouvá se po každé uzavřené 4H svíčce, bez pevného TP stropu)
+    """
+    if df_4h is None or len(df_4h) < entry_lb + 20 or df_daily is None or len(df_daily) < 25:
+        return None
+
+    sub = df_4h.tail(360).copy()
+    opens = sub["Open"].to_numpy(dtype=float)
+    highs = sub["High"].to_numpy(dtype=float)
+    lows = sub["Low"].to_numpy(dtype=float)
+    closes = sub["Close"].to_numpy(dtype=float)
+    atrs = compute_atr(sub, 14).to_numpy(dtype=float)
+    dates = sub.index
+    n = len(sub)
+
+    c1d = df_daily["Close"]
+    e200_1d = c1d.ewm(span=200, adjust=False).mean()
+    dates_utc = pd.to_datetime(dates)
+    if dates_utc.tz is None:
+        dates_utc = dates_utc.tz_localize("UTC")
+    else:
+        dates_utc = dates_utc.tz_convert("UTC")
+    ftmo_dates_4h = (dates_utc.tz_convert("America/New_York") + pd.Timedelta(hours=7)).tz_localize(None).floor("1D")
+    d1_bull_series = (c1d >= e200_1d).shift(1).reindex(ftmo_dates_4h, method="ffill").to_numpy()
+
+    # Rekonstrukce aktuálního stavu (zda jsme už uvnitř aktivního Donchian trendu nebo čekáme na nový průraz)
+    active = None
+    last_is_open = _is_last_candle_open(sub, timeframe="4H", ny_close=True)
+    last_closed_idx = (n - 2) if last_is_open else (n - 1)
+    for t in range(entry_lb + 2, n):
+        # Na každé svíčce t zkontrolovat trailing stop z předchozích uzavřených svíček
+        if active is not None:
+            if active["direction"] == "LONG":
+                if lows[t] <= active["stop"]:
+                    active = None
+                elif t <= last_closed_idx:
+                    new_s = float(np.min(lows[t - exit_lb + 1 : t + 1]))
+                    active["stop"] = max(active["stop"], new_s)
+            else:
+                if highs[t] >= active["stop"]:
+                    active = None
+                elif t <= last_closed_idx:
+                    new_s = float(np.max(highs[t - exit_lb + 1 : t + 1]))
+                    active["stop"] = min(active["stop"], new_s)
+
+        if active is None and t >= entry_lb + 3:
+            ap = float(atrs[t - 1])
+            if not (math.isfinite(ap) and ap > 0):
+                continue
+            hi_lb = float(np.max(highs[t - 1 - entry_lb : t - 1]))
+            lo_lb = float(np.min(lows[t - 1 - entry_lb : t - 1]))
+            is_d1_bull = bool(d1_bull_series[t]) if pd.notna(d1_bull_series[t]) else (d1_bias == "LONG")
+
+            if is_d1_bull and closes[t - 1] > hi_lb:
+                entry = float(opens[t])
+                risk = atr_sl_mult * ap
+                stop = entry - risk
+                if lows[t] > stop:
+                    active = {
+                        "direction": "LONG",
+                        "entry": entry,
+                        "init_sl": stop,
+                        "stop": stop,
+                        "risk": risk,
+                        "entry_idx": t,
+                        "breakout_at": dates[t - 1].strftime("%Y-%m-%d %H:%M"),
+                        "created_at": dates[t].strftime("%Y-%m-%d %H:%M"),
+                        "entry_time": format_chart_time(dates[t], intraday=True),
+                    }
+                    if t <= last_closed_idx:
+                        active["stop"] = max(active["stop"], float(np.min(lows[t - exit_lb + 1 : t + 1])))
+            elif (not is_d1_bull) and closes[t - 1] < lo_lb:
+                entry = float(opens[t])
+                risk = atr_sl_mult * ap
+                stop = entry + risk
+                if highs[t] < stop:
+                    active = {
+                        "direction": "SHORT",
+                        "entry": entry,
+                        "init_sl": stop,
+                        "stop": stop,
+                        "risk": risk,
+                        "entry_idx": t,
+                        "breakout_at": dates[t - 1].strftime("%Y-%m-%d %H:%M"),
+                        "created_at": dates[t].strftime("%Y-%m-%d %H:%M"),
+                        "entry_time": format_chart_time(dates[t], intraday=True),
+                    }
+                    if t <= last_closed_idx:
+                        active["stop"] = min(active["stop"], float(np.max(highs[t - exit_lb + 1 : t + 1])))
+
+    # Pokud právě zavřela 4H svíčka n-1 a Dukascopy ještě neposlalo novou rozdělanou svíčku, detekovat průraz hned
+    if active is None and (not last_is_open) and last_closed_idx >= entry_lb + 2:
+        ap = float(atrs[last_closed_idx])
+        if math.isfinite(ap) and ap > 0:
+            hi_lb = float(np.max(highs[last_closed_idx - entry_lb : last_closed_idx]))
+            lo_lb = float(np.min(lows[last_closed_idx - entry_lb : last_closed_idx]))
+            is_d1_bull = d1_bias == "LONG"
+            if is_d1_bull and closes[last_closed_idx] > hi_lb:
+                entry = float(closes[last_closed_idx])
+                risk = atr_sl_mult * ap
+                stop = entry - risk
+                active = {
+                    "direction": "LONG",
+                    "entry": entry,
+                    "init_sl": stop,
+                    "stop": max(stop, float(np.min(lows[last_closed_idx - exit_lb + 1 : last_closed_idx + 1]))),
+                    "risk": risk,
+                    "entry_idx": last_closed_idx,
+                    "breakout_at": dates[last_closed_idx].strftime("%Y-%m-%d %H:%M"),
+                    "created_at": dates[last_closed_idx].strftime("%Y-%m-%d %H:%M"),
+                    "entry_time": format_chart_time(dates[last_closed_idx], intraday=True),
+                }
+            elif (not is_d1_bull) and closes[last_closed_idx] < lo_lb:
+                entry = float(closes[last_closed_idx])
+                risk = atr_sl_mult * ap
+                stop = entry + risk
+                active = {
+                    "direction": "SHORT",
+                    "entry": entry,
+                    "init_sl": stop,
+                    "stop": min(stop, float(np.max(highs[last_closed_idx - exit_lb + 1 : last_closed_idx + 1]))),
+                    "risk": risk,
+                    "entry_idx": last_closed_idx,
+                    "breakout_at": dates[last_closed_idx].strftime("%Y-%m-%d %H:%M"),
+                    "created_at": dates[last_closed_idx].strftime("%Y-%m-%d %H:%M"),
+                    "entry_time": format_chart_time(dates[last_closed_idx], intraday=True),
+                }
+
+    curr_price = float(closes[-1])
+    curr_atr = float(atrs[last_closed_idx]) if math.isfinite(atrs[last_closed_idx]) and atrs[last_closed_idx] > 0 else float(atrs[-1])
+    dc30_hi_now = float(np.max(highs[last_closed_idx - entry_lb + 1 : last_closed_idx + 1]))
+    dc30_lo_now = float(np.min(lows[last_closed_idx - entry_lb + 1 : last_closed_idx + 1]))
+    dc15_lo_now = float(np.min(lows[last_closed_idx - exit_lb + 1 : last_closed_idx + 1]))
+    dc15_hi_now = float(np.max(highs[last_closed_idx - exit_lb + 1 : last_closed_idx + 1]))
+
+    # Série pro graf (posledních 140 svíček) – řídí se směrem aktivního obchodu, jinak d1_bias
+    plot_long = (active["direction"] == "LONG") if active is not None else (d1_bias == "LONG")
+    dc30_hi_pts, dc30_lo_pts, dc15_trail_pts = [], [], []
+    start_plot = max(entry_lb, n - 140)
+    for k in range(start_plot, n):
+        ts_k = format_chart_time(dates[k], intraday=True)
+        h30 = float(np.max(highs[k - entry_lb : k]))
+        l30 = float(np.min(lows[k - entry_lb : k]))
+        dc30_hi_pts.append({"time": ts_k, "value": round(h30, decimals)})
+        dc30_lo_pts.append({"time": ts_k, "value": round(l30, decimals)})
+        t_val = float(np.min(lows[k - exit_lb : k])) if plot_long else float(np.max(highs[k - exit_lb : k]))
+        dc15_trail_pts.append({"time": ts_k, "value": round(t_val, decimals)})
+
+    if active is not None:
+        is_long = active["direction"] == "LONG"
+        open_r = ((curr_price - active["entry"]) / active["risk"]) if is_long else ((active["entry"] - curr_price) / active["risk"])
+        dist_to_stop = abs(curr_price - active["stop"])
+        return {
+            "state": "active_trend",
+            "direction": active["direction"],
+            "entry": round(active["entry"], decimals),
+            "init_sl": round(active["init_sl"], decimals),
+            "trailing_sl": round(active["stop"], decimals),
+            "risk_size": round(active["risk"], 1),
+            "open_r": round(open_r, 2),
+            "dist_to_stop": round(dist_to_stop, 1),
+            "bars_in_trade": int(n - 1 - active["entry_idx"]),
+            "breakout_at": active["breakout_at"],
+            "created_at": active["created_at"],
+            "entry_time": active["entry_time"],
+            "breakout_level": round(dc30_hi_now if is_long else dc30_lo_now, decimals),
+            "dc15_level": round(dc15_lo_now if is_long else dc15_hi_now, decimals),
+            "atr_4h": round(curr_atr, 2),
+            "dc30_hi_line": dc30_hi_pts,
+            "dc30_lo_line": dc30_lo_pts,
+            "dc15_trail_line": dc15_trail_pts,
+            "unit": "b.",
+        }
+
+    is_long = d1_bias == "LONG"
+    bo_lvl = dc30_hi_now if is_long else dc30_lo_now
+    est_risk = atr_sl_mult * curr_atr
+    est_sl = (bo_lvl - est_risk) if is_long else (bo_lvl + est_risk)
+    dist_bo = abs(bo_lvl - curr_price)
+    return {
+        "state": "waiting_breakout",
+        "direction": d1_bias,
+        "entry": round(bo_lvl, decimals),
+        "init_sl": round(est_sl, decimals),
+        "trailing_sl": round(dc15_lo_now if is_long else dc15_hi_now, decimals),
+        "risk_size": round(est_risk, 1),
+        "open_r": 0.0,
+        "dist_to_breakout": round(dist_bo, 1),
+        "dist_atr": round(dist_bo / curr_atr, 2) if curr_atr > 0 else 99.0,
+        "created_at": dates[last_closed_idx].strftime("%Y-%m-%d %H:%M"),
+        "breakout_level": round(bo_lvl, decimals),
+        "dc15_level": round(dc15_lo_now if is_long else dc15_hi_now, decimals),
+        "atr_4h": round(curr_atr, 2),
+        "dc30_hi_line": dc30_hi_pts,
+        "dc30_lo_line": dc30_lo_pts,
+        "dc15_trail_line": dc15_trail_pts,
+        "unit": "b.",
+    }
+
+
+# ==============================================================================
+# 5. TOFÍK STRATEGIE (POUZE BTC, US100/NQ=F, XAU): DXY KOMPAS + 1H/4H ABSORPCE
+# ==============================================================================
+def fetch_dxy_compass(force_refresh: bool = False) -> dict | None:
+    def _load():
+        t = yf.Ticker("DX-Y.NYB")
+        d1 = normalize_ohlc_df(t.history(period="1y", interval="1d"), is_forex=False, normalize_date=True)
+        h1 = normalize_ohlc_df(t.history(period="60d", interval="1h"), is_forex=False, normalize_date=False)
+        if d1.empty:
+            return None
+        c_d1 = d1["Close"]
+        price = float(c_d1.iloc[-1])
+        prev = float(c_d1.iloc[-2]) if len(c_d1) >= 2 else price
+        chg_1d = round(((price / prev) - 1.0) * 100.0, 2) if prev > 0 else 0.0
+        d1_dir = compute_ema_direction(c_d1, fast=20, slow=50)
+        h4_dir = compute_ema_direction(resample_ohlcv_4h(h1)["Close"], fast=20, slow=50) if not h1.empty else None
+
+        if d1_dir == "up" and h4_dir == "up":
+            bias_note = "Silný DXY (tlačí XAU / US100 / BTC spíš dolů)"
+        elif d1_dir == "down" and h4_dir == "down":
+            bias_note = "Slabý DXY (podporuje růst XAU / US100 / BTC)"
+        else:
+            bias_note = "Smíšený DXY (sledej reakci na zónách)"
+
+        return {
+            "price": round(price, 2),
+            "chg_1d": chg_1d,
+            "d1_dir": d1_dir,
+            "h4_dir": h4_dir,
+            "bias_note": bias_note,
+        }
+
+    try:
+        return cached_call("dxy_compass", ttl_seconds=300, loader=_load, force_refresh=force_refresh)
+    except Exception:
+        return None
+
+
+def detect_volume_absorption(df: pd.DataFrame, timeframe: str) -> dict:
+    neutral = {
+        "timeframe": timeframe,
+        "signal": "none",
+        "label": "Normální objem",
+        "rel_volume": None,
+        "detail": "Bez výrazné absorpce na posledních svíčkách.",
+        "markers": [],
+    }
+    if df is None or len(df) < 25 or "Volume" not in df.columns:
+        return neutral
+
+    sub = df.tail(120).copy()
+    vols = sub["Volume"].to_numpy(dtype=float)
+    if float((vols > 0).mean()) < 0.3:
+        return {**neutral, "detail": "Zdroj neposílá objem pro tento timeframe."}
+
+    vol_sma = pd.Series(vols).rolling(20, min_periods=10).mean().to_numpy(dtype=float)
+    opens = sub["Open"].to_numpy(dtype=float)
+    highs = sub["High"].to_numpy(dtype=float)
+    lows = sub["Low"].to_numpy(dtype=float)
+    closes = sub["Close"].to_numpy(dtype=float)
+    dates = sub.index
+
+    latest_rel_vol = round(float(vols[-1] / vol_sma[-1]), 2) if (vol_sma[-1] > 0 and math.isfinite(vol_sma[-1])) else None
+    intraday = timeframe in {"1H", "4H"}
+
+    markers = []
+    latest_recent_signal = None
+    for idx in range(20, len(sub)):
+        avg_v = vol_sma[idx]
+        if not math.isfinite(avg_v) or avg_v <= 0:
+            continue
+        rel_v = float(vols[idx] / avg_v)
+        if rel_v < 1.45:
+            continue
+        rng = float(highs[idx] - lows[idx])
+        if rng <= 0:
+            continue
+        body = abs(float(closes[idx] - opens[idx]))
+        body_ratio = body / rng
+        upper_wick = (float(highs[idx]) - max(float(opens[idx]), float(closes[idx]))) / rng
+        lower_wick = (min(float(opens[idx]), float(closes[idx])) - float(lows[idx])) / rng
+        close_pos = (float(closes[idx]) - float(lows[idx])) / rng
+        ts_str = dates[idx].strftime("%d.%m. %H:%M")
+
+        sig = None
+        if (upper_wick >= 0.42 and close_pos <= 0.55) or (body_ratio <= 0.28 and upper_wick > lower_wick):
+            sig = "distribution"
+        elif (lower_wick >= 0.42 and close_pos >= 0.45) or (body_ratio <= 0.28 and lower_wick > upper_wick):
+            sig = "accumulation"
+
+        if sig:
+            markers.append({
+                "time": format_chart_time(dates[idx], intraday=intraday),
+                "signal": sig,
+                "rel_volume": round(rel_v, 1),
+            })
+            if idx >= len(sub) - 3:
+                latest_recent_signal = (sig, rel_v, ts_str)
+
+    if latest_recent_signal:
+        sig, rel_v, ts_str = latest_recent_signal
+        if sig == "distribution":
+            return {
+                "timeframe": timeframe,
+                "signal": "distribution",
+                "label": "Distribuce (Absorpce nákupů ↓)",
+                "rel_volume": round(rel_v, 2),
+                "detail": f"{ts_str}: objem {rel_v:.1f}× průměru, prodejci absorbují.",
+                "markers": markers[-8:],
+            }
+        return {
+            "timeframe": timeframe,
+            "signal": "accumulation",
+            "label": "Akumulace (Absorpce prodejů ↑)",
+            "rel_volume": round(rel_v, 2),
+            "detail": f"{ts_str}: objem {rel_v:.1f}× průměru, kupci absorbují.",
+            "markers": markers[-8:],
+        }
+
+    return {
+        **neutral,
+        "rel_volume": latest_rel_vol,
+        "detail": f"Poslední svíčka: objem {latest_rel_vol:.1f}× průměru." if latest_rel_vol else neutral["detail"],
+        "markers": markers[-8:],
+    }
+
+
+@app.get("/")
+def serve_frontend():
+    return FileResponse(BASE_DIR / "index.html")
+
+
+@app.get("/api/analyze/{symbol}")
+def analyze_ticker(symbol: str, refresh: bool = Query(False)):
+    symbol = symbol.upper().strip()
+    meta = WATCHLIST_BY_YF.get(symbol, {"key": symbol, "is_forex": symbol.endswith("=X"), "group": "MOJE", "mode": "fx_p4"})
+    key = meta.get("key", symbol)
+    is_tofik = meta["group"] == "TOFÍK"
+    strategy_mode = meta["mode"]
+    is_4h_fb_pair = (strategy_mode == "fx_p4") and (key in FX_4H_FB_PAIRS)
+
+    df_daily = fetch_ticker_history(symbol, force_refresh=refresh)
+    if df_daily.empty or df_daily["Close"].dropna().empty:
+        raise HTTPException(status_code=404, detail=f"Ticker '{symbol}' nebyl nalezen nebo nemá cenová data.")
+
+    current_price = float(df_daily["Close"].dropna().iloc[-1])
+    decimals = get_decimals(symbol, current_price)
+    is_ny_close = symbol != "BTC-USD"
+    d1_bias = compute_d1_ema200_bias(df_daily, ny_close=is_ny_close)
+
+    df_1h = fetch_ticker_1h(symbol, force_refresh=False)
+    df_4h = resample_ohlcv_4h(df_1h, ny_close=is_ny_close) if not df_1h.empty else pd.DataFrame()
+    liq = compute_liquidity_levels(df_daily, symbol=symbol, decimals=decimals, include_monthly=is_tofik)
+
+    # Nastavení S&D / Donchian podle ověřené strategie P4 Aktivní 4H + 1D Hybrid
+    if strategy_mode == "us100_vol_sd":
+        default_sl_buf = 0.20
+        vol_mult_4h = 1.2
+        req_fvg_4h = False
+        req_bos_4h = False
+        default_tf = "4h"
+    elif strategy_mode == "xau_donchian":
+        default_sl_buf = 0.0
+        vol_mult_4h = 0.0
+        req_fvg_4h = False
+        req_bos_4h = False
+        default_tf = "4h"
+    elif is_4h_fb_pair:
+        default_sl_buf = 0.0
+        vol_mult_4h = 0.0
+        req_fvg_4h = True
+        req_bos_4h = True
+        default_tf = "4h"
+    else:
+        default_sl_buf = 0.0
+        vol_mult_4h = 0.0
+        req_fvg_4h = False
+        req_bos_4h = False
+        default_tf = "1d" if strategy_mode == "fx_p4" else "4h"
+
+    zones_4h = detect_fresh_sd_zones(
+        df_4h, symbol=symbol, decimals=decimals, timeframe="4H",
+        sl_buffer=default_sl_buf, min_vol_mult=vol_mult_4h, d1_bias=d1_bias,
+        max_age_days=MAX_ZONE_AGE_DAYS_4H,
+        require_fvg=req_fvg_4h, require_bos=req_bos_4h,
+    )
+    zones_1d = detect_fresh_sd_zones(
+        df_daily, symbol=symbol, decimals=decimals, timeframe="1D",
+        sl_buffer=0.20 if strategy_mode == "us100_vol_sd" else 0.0,
+        min_vol_mult=0.0, d1_bias=d1_bias,
+        max_age_days=MAX_ZONE_AGE_DAYS_1D,
+    )
+    tl_4h = detect_toritrades_4h_trendline(df_4h, symbol=symbol, decimals=decimals)
+    a_plus = bool(tl_4h and tl_4h.get("bias_dir") == d1_bias)
+
+    donchian_4h = (
+        detect_donchian_setup(df_4h, df_daily, d1_bias=d1_bias, decimals=decimals, entry_lb=30, exit_lb=15, atr_sl_mult=2.0)
+        if strategy_mode == "xau_donchian" else None
+    )
+
+    tofik_data = None
+    if is_tofik:
+        tofik_data = {
+            "dxy": fetch_dxy_compass(force_refresh=refresh),
+            "absorption_4h": detect_volume_absorption(df_4h, "4H"),
+            "absorption_1h": detect_volume_absorption(df_1h, "1H"),
+            "donchian_4h": donchian_4h,
+        }
+
+    candles_4h = serialize_candles(df_4h.tail(220), decimals=decimals, intraday=True) if not df_4h.empty else []
+    candles_1d = serialize_candles(df_daily.tail(220), decimals=decimals, intraday=False)
+
+    return {
+        "symbol": symbol,
+        "key": key,
+        "decimals": decimals,
+        "is_tofik": is_tofik,
+        "is_24_7": symbol == "BTC-USD",
+        "strategy_mode": strategy_mode,
+        "is_4h_fb_pair": is_4h_fb_pair,
+        "default_tf": default_tf,
+        "d1_bias": d1_bias,
+        "a_plus": a_plus,
+        "default_sl_buffer": default_sl_buf,
+        "liquidity": liq,
+        "strategy_charts": {
+            "4h": {"candles": candles_4h, "zones": zones_4h, "trendline": tl_4h, "donchian": donchian_4h},
+            "1d": {"candles": candles_1d, "zones": zones_1d, "trendline": None, "donchian": None},
+        },
+        "tofik": tofik_data,
+    }
+
+
+@app.get("/api/forex/overview")
+def get_forex_overview(refresh: bool = Query(False)):
+    symbols = sorted(MY_FOREX_PAIRS.keys())
+
+    def _fetch_close(sym: str):
+        try:
+            df = fetch_ticker_history(sym, force_refresh=refresh)
+            if not df.empty and "Close" in df.columns:
+                return sym, df["Close"]
+        except Exception:
+            pass
+        return sym, None
+
+    close_map = {}
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        for sym, s in ex.map(_fetch_close, symbols):
+            if s is not None:
+                close_map[sym] = s
+
+    if not close_map:
+        raise HTTPException(status_code=502, detail="Nepodařilo se načíst forexová data z Dukascopy.")
+
+    raw = pd.DataFrame(close_map)
+    pair_cols = [s for s in MY_FOREX_PAIRS.keys() if s in raw.columns]
+    strong_correlations: dict[str, list[dict]] = {MY_FOREX_PAIRS[s]: [] for s in pair_cols}
+
+    for i in range(len(pair_cols)):
+        for j in range(i + 1, len(pair_cols)):
+            s1, s2 = pair_cols[i], pair_cols[j]
+            pair_prices = raw[[s1, s2]].dropna()
+            pair_ret = pair_prices.pct_change().dropna().tail(90)
+            if len(pair_ret) >= 20:
+                corr = float(pair_ret[s1].corr(pair_ret[s2]))
+                if not math.isnan(corr) and abs(corr) >= 0.75:
+                    r_val = round(corr, 2)
+                    k1, k2 = MY_FOREX_PAIRS[s1], MY_FOREX_PAIRS[s2]
+                    strong_correlations[k1].append({"pair": k2, "corr": r_val})
+                    strong_correlations[k2].append({"pair": k1, "corr": r_val})
+
+    for k in strong_correlations:
+        strong_correlations[k].sort(key=lambda x: abs(x["corr"]), reverse=True)
+
+    return {"strong_correlations": strong_correlations}
+
+
+@app.get("/api/forex/calendar")
+def get_forex_calendar(refresh: bool = Query(False)):
+    cache_key = "forex_calendar"
+
+    def _load():
+        url = "https://nfs.faireconomy.media/ff_calendar_thisweek.json"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _filter_and_tag(raw_events: list) -> list:
+        out = []
+        for e in raw_events:
+            country = e.get("country", "")
+            impact = e.get("impact", "")
+            if country not in ALLOWED_CALENDAR_COUNTRIES:
+                continue
+            if impact not in {"Medium", "High"}:
+                continue
+            item = dict(e)
+            if country == "USD":
+                item["affects"] = ["XAU", "US100", "BTC"]
+            elif country == "All":
+                item["affects"] = ["FX", "XAU", "US100", "BTC"]
+            else:
+                item["affects"] = []
+            out.append(item)
+        return out
+
+    try:
+        events = cached_call(cache_key, ttl_seconds=1800, loader=_load, force_refresh=refresh)
+        return {"events": _filter_and_tag(events), "stale": False}
+    except Exception as e:
+        stale = get_stale_cache(cache_key)
+        if stale is not None:
+            return {
+                "events": _filter_and_tag(stale),
+                "stale": True,
+                "error": f"Zobrazena uložená data – nové načtení selhalo: {e}",
+            }
+        return {"events": [], "stale": False, "error": f"Kalendář se nepodařilo načíst: {e}"}
+
+
+# ==============================================================================
+# 5. AKTIVNÍ LIMITY, DETEKCE NOVÝCH ZÓN & DISCORD / TELEGRAM BOT ALERTY
+# ==============================================================================
+_ALERTS_LOCK = threading.Lock()
+_DISPATCH_LOCK = threading.Lock()
+
+
+def _dedup_ordered_ids(items: object) -> list[str]:
+    if not isinstance(items, list):
+        return []
+    return list(dict.fromkeys(str(x) for x in items if x))
+
+
+def _append_notified_id(items: object, zid: str, max_len: int = 500) -> list[str]:
+    ordered = [x for x in _dedup_ordered_ids(items) if x != zid]
+    ordered.append(zid)
+    return ordered[-max_len:]
+
+
+def _default_alerts_config() -> dict:
+    return {
+        "enabled": False,
+        "interval_minutes": 15,
+        "notify_new_zone": True,
+        "notify_near_zone": False,
+        "near_atr_threshold": 0.8,
+        "notify_invalidated": True,
+        "notify_expired": True,
+        "discord_webhook": "",
+        "telegram_bot_token": "",
+        "telegram_chat_id": "",
+    }
+
+
+def _default_alerts_state() -> dict:
+    return {
+        "initialized": False,
+        "strategy_version": STRATEGY_VERSION,
+        "known_zones": {},
+        "placed_zones": {},
+        "near_notified": [],
+        "invalidated_notified": [],
+        "expired_notified": [],
+        "last_check": None,
+        "last_alert": None,
+        "last_error": None,
+        "history": [],
+    }
+
+
+def load_alerts_config() -> dict:
+    cfg = _default_alerts_config()
+    with _ALERTS_LOCK:
+        if ALERTS_CONFIG_PATH.exists():
+            try:
+                raw = json.loads(ALERTS_CONFIG_PATH.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    for k in cfg:
+                        if k in raw and raw[k] is not None:
+                            cfg[k] = raw[k]
+            except Exception:
+                pass
+    return cfg
+
+
+def save_alerts_config(updates: dict) -> dict:
+    cfg = _default_alerts_config()
+    with _ALERTS_LOCK:
+        if ALERTS_CONFIG_PATH.exists():
+            try:
+                raw = json.loads(ALERTS_CONFIG_PATH.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    cfg.update(raw)
+            except Exception:
+                pass
+        for k in cfg:
+            if k in updates and updates[k] is not None:
+                cfg[k] = updates[k]
+        cfg["interval_minutes"] = max(5, min(240, int(cfg.get("interval_minutes", 15))))
+        cfg["near_atr_threshold"] = max(0.2, min(2.0, float(cfg.get("near_atr_threshold", 0.8))))
+        cfg["discord_webhook"] = str(cfg.get("discord_webhook", "")).strip()
+        cfg["telegram_bot_token"] = str(cfg.get("telegram_bot_token", "")).strip()
+        cfg["telegram_chat_id"] = str(cfg.get("telegram_chat_id", "")).strip()
+        ALERTS_CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    _WATCHER_WAKE.set()
+    return cfg
+
+
+def _load_state_unlocked() -> dict:
+    st = _default_alerts_state()
+    if ALERTS_STATE_PATH.exists():
+        try:
+            raw = json.loads(ALERTS_STATE_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                st.update(raw)
+        except Exception:
+            pass
+    return st
+
+
+def _save_state_unlocked(state: dict) -> None:
+    ALERTS_STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _http_post_json(url: str, payload: dict, timeout: int = 10, max_retries: int = 3) -> tuple[bool, str]:
+    body = json.dumps(payload).encode("utf-8")
+    for attempt in range(max_retries):
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "LocalMarketToolset/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                status = getattr(resp, "status", 200)
+                if 200 <= status < 300:
+                    return True, "OK"
+                return False, f"HTTP {status}"
+        except urllib.error.HTTPError as e:
+            try:
+                err_body = e.read().decode("utf-8", errors="ignore")[:220]
+            except Exception:
+                err_body = str(e)
+            if e.code == 429 and attempt < max_retries - 1:
+                retry_after = 1.5 * (attempt + 1)
+                hdr_ra = e.headers.get("Retry-After") if e.headers else None
+                if hdr_ra:
+                    try:
+                        retry_after = float(hdr_ra)
+                    except ValueError:
+                        pass
+                else:
+                    try:
+                        parsed = json.loads(err_body)
+                        if isinstance(parsed, dict) and parsed.get("retry_after") is not None:
+                            retry_after = float(parsed["retry_after"])
+                    except Exception:
+                        pass
+                time.sleep(max(0.5, min(10.0, retry_after)))
+                continue
+            return False, f"HTTP {e.code}: {err_body}"
+        except Exception as e:
+            if attempt < max_retries - 1:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+            return False, str(e)
+    return False, "Max retries exceeded"
+
+
+def send_discord_message(webhook_url: str, title: str, lines: list[str], color: int = 0x0EA5E9) -> tuple[bool, str]:
+    if not webhook_url:
+        return False, "Chybí Discord Webhook URL."
+    payload = {
+        "username": "Market Toolset Bot",
+        "embeds": [
+            {
+                "title": title[:250],
+                "description": "\n".join(lines)[:3800],
+                "color": color,
+                "footer": {"text": f"Local Market Toolset · {datetime.now().strftime('%d.%m.%Y %H:%M')}"},
+            }
+        ],
+    }
+    return _http_post_json(webhook_url, payload)
+
+
+def send_telegram_message(bot_token: str, chat_id: str, html_text: str) -> tuple[bool, str]:
+    if not bot_token or not chat_id:
+        return False, "Chybí Telegram Bot Token nebo Chat ID."
+    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    payload = {
+        "chat_id": chat_id,
+        "text": html_text[:4000],
+        "parse_mode": "HTML",
+        "disable_web_page_preview": True,
+    }
+    return _http_post_json(url, payload)
+
+
+def dispatch_alert(cfg: dict, kind: str, title: str, plain_lines: list[str], tg_html: str, color: int = 0x0EA5E9) -> dict:
+    results = {}
+    channels_sent = []
+    errors = []
+
+    if cfg.get("discord_webhook"):
+        ok, msg = send_discord_message(cfg["discord_webhook"], title, plain_lines, color=color)
+        results["discord"] = {"ok": ok, "message": msg}
+        if ok:
+            channels_sent.append("Discord")
+        else:
+            errors.append(f"Discord: {msg}")
+
+    if cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id"):
+        ok, msg = send_telegram_message(cfg["telegram_bot_token"], cfg["telegram_chat_id"], tg_html)
+        results["telegram"] = {"ok": ok, "message": msg}
+        if ok:
+            channels_sent.append("Telegram")
+        else:
+            errors.append(f"Telegram: {msg}")
+
+    return {"results": results, "channels": channels_sent, "errors": errors}
+
+
+def _format_limit_alert_payload(lim: dict, kind: str, placed_count: int = 0) -> tuple[str, list[str], str, int]:
+    dec = lim["decimals"]
+    entry_s = f"{lim['entry']:.{dec}f}"
+    sl_s = f"{lim['sl']:.{dec}f}"
+    tp_val = lim.get("tp")
+    tp_s = f"{tp_val:.{dec}f}" if tp_val is not None else "15-bar Trailing"
+    price_s = f"{lim['price']:.{dec}f}"
+    tf_lbl = lim.get("timeframe", "4H")
+    strat_lbl = lim.get("strategy_label", tf_lbl)
+    aplus = " ⭐ A+" if lim.get("a_plus") else ""
+    corr = f" · Skupina: {lim['corr_group']}" if lim.get("corr_group") else ""
+    warnings = []
+    if lim.get("same_pair_conflict_with"):
+        warnings.append(
+            f"⚠️ SAME-PAIR ZÁMEK (C1): na {lim['key']} už máš označený setup ({', '.join(lim['same_pair_conflict_with'])}) – nezdvojuj 1D+4H!"
+        )
+    if lim.get("corr_conflict_with"):
+        warnings.append(
+            f"⚠️ POZOR KORELACE: už máš označený setup na {', '.join(lim['corr_conflict_with'])}!"
+        )
+    if placed_count >= MAX_CONCURRENT_POSITIONS and not lim.get("is_placed"):
+        warnings.append(
+            f"🛑 STROP AKTIVNÍCH POZIC ({placed_count}/{MAX_CONCURRENT_POSITIONS}): limit můžeš mít připravený, ale neotvírej víc než {MAX_CONCURRENT_POSITIONS} aktivní pozice současně!"
+        )
+    elif placed_count > 0:
+        corr += f" · Označeno: {placed_count}/{MAX_CONCURRENT_POSITIONS}"
+
+    is_long = lim.get("direction") == "LONG"
+    color = 0x10B981 if is_long else 0xF43F5E
+
+    if lim.get("mode") == "xau_donchian":
+        if lim.get("donchian_state") == "active_trend":
+            title = f"🚀 XAUUSD 4H DONCHIAN 30/15 PRŮRAZ ({lim['direction']})"
+            action_hint = f"👉 4H svíčka zavřela za 30b kanálem! Otevři/zkontroluj pozici (Risk ${RECOMMENDED_RISK_USD}) a hlídej 15-bar Trailing Stop!"
+        else:
+            title = f"🎯 XAUUSD DONCHIAN 30/15 ČEKÁ NA 4H CLOSE PRŮRAZ ({lim['direction']})"
+            action_hint = "👉 Sleduj až ZAVŘENÍ 4H svíčky nad/pod 30-bar kanálem (nezadávej slepý STOP příkaz)."
+    elif kind == "new":
+        title = f"🆕 NOVÝ {tf_lbl} SETUP ({strat_lbl}): {lim['key']} {lim['order_type']}{aplus}"
+        action_hint = f"👉 Zkontroluj v grafu a zadej limit do MT5 (Risk ${RECOMMENDED_RISK_USD}, C1: max. {MAX_CONCURRENT_POSITIONS} aktivní pozice)."
+    else:
+        title = f"🔥 BLÍZKO LIMITU ({tf_lbl}): {lim['key']} {lim['order_type']}{aplus}"
+        action_hint = "👉 Cena se blíží k zóně – zkontroluj, že limit sedí v MT5."
+        color = 0xF59E0B
+
+    esc = html.escape
+    exp_txt = f" · Platí do {lim['expires_at']} (zbývá {lim['days_left']:.0f} d.)" if lim.get("expires_at") else ""
+    tp_line_plain = (
+        f"**Výstup:** `15-bar Trailing Stop` (aktuálně `{lim.get('trailing_sl', sl_s)}` · bez pevného TP)"
+        if lim.get("mode") == "xau_donchian"
+        else f"**Take Profit (1:2R):** `{tp_s}`"
+    )
+    tp_line_tg = (
+        f"Výstup: <code>15-bar Trailing</code> (aktuálně <code>{esc(str(lim.get('trailing_sl', sl_s)))}</code>)"
+        if lim.get("mode") == "xau_donchian"
+        else f"TP (1:2R): <code>{esc(tp_s)}</code>"
+    )
+
+    plain_lines = [
+        f"**Strategie:** `{strat_lbl}` · **Aktuální cena:** `{price_s}` (vzdál. **{lim['distance']} {lim['unit']}** · {lim['distance_atr']}× {tf_lbl} ATR)",
+        f"**Entry ({lim['order_type']}):** `{entry_s}`",
+        f"**Stop Loss (SL {lim['sl_buffer_pct']}%):** `{sl_s}` (riziko {lim['risk_size']} {lim['unit']})",
+        tp_line_plain,
+        f"**Vznik:** {lim['created_at']}{exp_txt}{corr}",
+    ]
+    plain_lines.extend(warnings)
+    plain_lines.append(action_hint)
+
+    tg_lines = [
+        f"<b>{esc(title)}</b>",
+        f"Cena: <code>{esc(price_s)}</code> (<b>{esc(str(lim['distance']))} {esc(str(lim['unit']))}</b> · {esc(str(lim['distance_atr']))}× {esc(str(tf_lbl))} ATR)",
+        f"Entry: <code>{esc(entry_s)}</code>",
+        f"SL ({esc(str(lim['sl_buffer_pct']))}%): <code>{esc(sl_s)}</code> ({esc(str(lim['risk_size']))} {esc(str(lim['unit']))})",
+        tp_line_tg,
+        f"Vznik: {esc(str(lim['created_at']))}{esc(exp_txt)}{esc(corr)}",
+    ]
+    for w in warnings:
+        tg_lines.append(f"<b>{esc(w)}</b>")
+    tg_lines.append(esc(action_hint))
+
+    return title, plain_lines, "\n".join(tg_lines), color
+
+
+def _compute_active_limits_with_meta(refresh: bool = False) -> tuple[list[dict], set[str], set[str], set[str]]:
+    items_to_scan = [item for item in WATCHLIST if item["mode"] != "btc_manual"]
+    expected_keys: set[str] = set()
+    for item in items_to_scan:
+        key = item["key"]
+        mode = item["mode"]
+        if mode == "fx_p4":
+            expected_keys.add(f"{key}|1D")
+            if key in FX_4H_FB_PAIRS:
+                expected_keys.add(f"{key}|4H")
+        elif mode in {"us100_vol_sd", "xau_donchian"}:
+            expected_keys.add(f"{key}|4H")
+
+    def _load_pair(item: dict):
+        sym = item["yf"]
+        key = item["key"]
+        mode = item["mode"]
+        needs_4h = (mode in {"xau_donchian", "us100_vol_sd"}) or (key in FX_4H_FB_PAIRS)
+        try:
+            ohlc_d1 = fetch_ticker_history(sym, force_refresh=refresh, allow_yf_fallback=False)
+        except Exception:
+            ohlc_d1 = pd.DataFrame()
+        ohlc_1h = pd.DataFrame()
+        if needs_4h:
+            try:
+                ohlc_1h = fetch_ticker_1h(sym, force_refresh=False, allow_yf_fallback=False)
+            except Exception:
+                ohlc_1h = pd.DataFrame()
+        return item, ohlc_d1, ohlc_1h
+
+    # Max 3 paralelní vlákna proti HTTP 429 na Dukascopy (1 společné 1H stažení na trh slouží pro NY-Close 1D i 4H!)
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        loaded = list(ex.map(_load_pair, items_to_scan))
+
+    limits = []
+    fetched_keys: set[str] = set()
+    all_valid_ids: set[str] = set()
+
+    for item, ohlc_d1, ohlc_1h in loaded:
+        mode = item["mode"]
+        sym = item["yf"]
+        key = item["key"]
+
+        if len(ohlc_d1) < 25:
+            continue
+
+        is_ny_close = sym != "BTC-USD"
+        ohlc_4h = resample_ohlcv_4h(ohlc_1h, ny_close=is_ny_close) if not ohlc_1h.empty else pd.DataFrame()
+        price_d1 = float(ohlc_d1["Close"].iloc[-1])
+        price = float(ohlc_4h["Close"].iloc[-1]) if not ohlc_4h.empty else price_d1
+        decimals = get_decimals(sym, price)
+        d1_bias = compute_d1_ema200_bias(ohlc_d1, ny_close=is_ny_close)
+        pip_mult, unit = get_pip_multiplier(sym)
+        tl_4h = detect_toritrades_4h_trendline(ohlc_4h, symbol=sym, decimals=decimals) if len(ohlc_4h) >= 40 else None
+        a_plus = bool(tl_4h and tl_4h.get("bias_dir") == d1_bias)
+
+        # ------------------------------------------------------------------
+        # A) 20 FX PÁRŮ: 1D DAILY S&D + 1D EMA200 (SL 0%, 2R, platnost 180 d.)
+        # ------------------------------------------------------------------
+        if mode == "fx_p4":
+            fetched_keys.add(f"{key}|1D")
+            sd_1d = detect_fresh_sd_zones(
+                ohlc_d1, symbol=sym, decimals=decimals, timeframe="1D",
+                sl_buffer=0.0, min_vol_mult=0.0, d1_bias=d1_bias,
+                max_age_days=MAX_ZONE_AGE_DAYS_1D,
+            )
+            for az in sd_1d.get("all_aligned_zones", []):
+                all_valid_ids.add(f"{key}|1D|{az['type']}|{az['created_at']}|{float(az['proximal']):.{decimals}f}")
+
+            z1d = sd_1d["demand"] if d1_bias == "LONG" else sd_1d["supply"]
+            if z1d:
+                entry_val = float(z1d["proximal"])
+                zid = f"{key}|1D|{z1d['type']}|{z1d['created_at']}|{entry_val:.{decimals}f}"
+                all_valid_ids.add(zid)
+                limits.append({
+                    "zone_id": zid,
+                    "key": key,
+                    "yf": sym,
+                    "group": item["group"],
+                    "mode": "fx_1d_sd",
+                    "timeframe": "1D",
+                    "strategy_label": "1D S&D",
+                    "order_type": "BUY LIMIT" if z1d["type"] == "DEMAND" else "SELL LIMIT",
+                    "direction": z1d["direction"],
+                    "d1_bias": d1_bias,
+                    "price": round(price, decimals),
+                    "entry": round(entry_val, decimals),
+                    "distal": z1d["distal"],
+                    "sl": z1d["sl"],
+                    "tp": z1d["tp_2r"],
+                    "tp_poi": z1d.get("tp_poi"),
+                    "rr_to_poi": z1d.get("rr_to_poi"),
+                    "decimals": decimals,
+                    "distance": z1d["distance"],
+                    "distance_pct": z1d.get("distance_pct", 0.0),
+                    "distance_atr": z1d["distance_atr"],
+                    "risk_size": z1d["risk_size"],
+                    "width": z1d["width"],
+                    "unit": unit,
+                    "sl_buffer_pct": 0,
+                    "a_plus": a_plus,
+                    "vol_confirmed": False,
+                    "leg_vol_mult": z1d.get("leg_vol_mult"),
+                    "corr_group": CORR_GROUPS.get(key),
+                    "created_at": z1d["created_at"],
+                    "bars_ago": z1d.get("bars_ago", 99),
+                    "age_days": z1d.get("age_days", 0.0),
+                    "days_left": z1d.get("days_left", float(MAX_ZONE_AGE_DAYS_1D)),
+                    "expires_at": z1d.get("expires_at"),
+                    "max_age_days": MAX_ZONE_AGE_DAYS_1D,
+                    "is_fresh_24h": bool(z1d.get("bars_ago", 99) <= 2),
+                    "near_zone": bool(z1d["distance_atr"] <= 1.0),
+                })
+
+            # --------------------------------------------------------------
+            # B) 7 IS-VYBRANÝCH FX PÁRŮ NAVÍC: 4H FVG + BOS S&D (SL 0%, 50 d.)
+            # --------------------------------------------------------------
+            if key in FX_4H_FB_PAIRS and len(ohlc_4h) >= 35:
+                fetched_keys.add(f"{key}|4H")
+                sd_4h = detect_fresh_sd_zones(
+                    ohlc_4h, symbol=sym, decimals=decimals, timeframe="4H",
+                    sl_buffer=0.0, min_vol_mult=0.0, d1_bias=d1_bias,
+                    max_age_days=MAX_ZONE_AGE_DAYS_4H,
+                    require_fvg=True, require_bos=True, bos_lookback=10,
+                )
+                for az in sd_4h.get("all_aligned_zones", []):
+                    all_valid_ids.add(f"{key}|4H_FB|{az['type']}|{az['created_at']}|{float(az['proximal']):.{decimals}f}")
+
+                z4h = sd_4h["demand"] if d1_bias == "LONG" else sd_4h["supply"]
+                if z4h:
+                    entry_val = float(z4h["proximal"])
+                    zid = f"{key}|4H_FB|{z4h['type']}|{z4h['created_at']}|{entry_val:.{decimals}f}"
+                    all_valid_ids.add(zid)
+                    limits.append({
+                        "zone_id": zid,
+                        "key": key,
+                        "yf": sym,
+                        "group": item["group"],
+                        "mode": "fx_4h_fb",
+                        "timeframe": "4H",
+                        "strategy_label": "4H FVG+BOS",
+                        "order_type": "BUY LIMIT" if z4h["type"] == "DEMAND" else "SELL LIMIT",
+                        "direction": z4h["direction"],
+                        "d1_bias": d1_bias,
+                        "price": round(price, decimals),
+                        "entry": round(entry_val, decimals),
+                        "distal": z4h["distal"],
+                        "sl": z4h["sl"],
+                        "tp": z4h["tp_2r"],
+                        "tp_poi": z4h.get("tp_poi"),
+                        "rr_to_poi": z4h.get("rr_to_poi"),
+                        "decimals": decimals,
+                        "distance": z4h["distance"],
+                        "distance_pct": z4h.get("distance_pct", 0.0),
+                        "distance_atr": z4h["distance_atr"],
+                        "risk_size": z4h["risk_size"],
+                        "width": z4h["width"],
+                        "unit": unit,
+                        "sl_buffer_pct": 0,
+                        "a_plus": a_plus,
+                        "vol_confirmed": False,
+                        "leg_vol_mult": z4h.get("leg_vol_mult"),
+                        "corr_group": CORR_GROUPS.get(key),
+                        "created_at": z4h["created_at"],
+                        "bars_ago": z4h.get("bars_ago", 99),
+                        "age_days": z4h.get("age_days", 0.0),
+                        "days_left": z4h.get("days_left", float(MAX_ZONE_AGE_DAYS_4H)),
+                        "expires_at": z4h.get("expires_at"),
+                        "max_age_days": MAX_ZONE_AGE_DAYS_4H,
+                        "is_fresh_24h": bool(z4h.get("bars_ago", 99) <= 6),
+                        "near_zone": bool(z4h["distance_atr"] <= 1.2),
+                    })
+
+        # ------------------------------------------------------------------
+        # C) US100.CASH SPOT: 4H Vol >= 1.2× + S&D + 1D EMA200 (SL +20%, 2R)
+        # ------------------------------------------------------------------
+        elif mode == "us100_vol_sd" and len(ohlc_4h) >= 35:
+            fetched_keys.add(f"{key}|4H")
+            sd_4h = detect_fresh_sd_zones(
+                ohlc_4h, symbol=sym, decimals=decimals, timeframe="4H",
+                sl_buffer=0.20, min_vol_mult=1.2, d1_bias=d1_bias,
+                max_age_days=MAX_ZONE_AGE_DAYS_4H,
+            )
+            for az in sd_4h.get("all_aligned_zones", []):
+                all_valid_ids.add(f"{key}|4H_VOL|{az['type']}|{az['created_at']}|{float(az['proximal']):.{decimals}f}")
+
+            z = sd_4h["demand"] if d1_bias == "LONG" else sd_4h["supply"]
+            if z:
+                entry_val = float(z["proximal"])
+                zid = f"{key}|4H_VOL|{z['type']}|{z['created_at']}|{entry_val:.{decimals}f}"
+                all_valid_ids.add(zid)
+                limits.append({
+                    "zone_id": zid,
+                    "key": key,
+                    "yf": sym,
+                    "group": item["group"],
+                    "mode": "us100_vol_sd",
+                    "timeframe": "4H",
+                    "strategy_label": "4H Vol 1.2× S&D",
+                    "order_type": "BUY LIMIT" if z["type"] == "DEMAND" else "SELL LIMIT",
+                    "direction": z["direction"],
+                    "d1_bias": d1_bias,
+                    "price": round(price, decimals),
+                    "entry": round(entry_val, decimals),
+                    "distal": z["distal"],
+                    "sl": z["sl"],
+                    "tp": z["tp_2r"],
+                    "tp_poi": z.get("tp_poi"),
+                    "rr_to_poi": z.get("rr_to_poi"),
+                    "decimals": decimals,
+                    "distance": z["distance"],
+                    "distance_pct": z.get("distance_pct", 0.0),
+                    "distance_atr": z["distance_atr"],
+                    "risk_size": z["risk_size"],
+                    "width": z["width"],
+                    "unit": unit,
+                    "sl_buffer_pct": 20,
+                    "a_plus": a_plus,
+                    "vol_confirmed": True,
+                    "leg_vol_mult": z.get("leg_vol_mult"),
+                    "corr_group": None,
+                    "created_at": z["created_at"],
+                    "bars_ago": z.get("bars_ago", 99),
+                    "age_days": z.get("age_days", 0.0),
+                    "days_left": z.get("days_left", float(MAX_ZONE_AGE_DAYS_4H)),
+                    "expires_at": z.get("expires_at"),
+                    "max_age_days": MAX_ZONE_AGE_DAYS_4H,
+                    "is_fresh_24h": bool(z.get("bars_ago", 99) <= 6),
+                    "near_zone": bool(z["distance_atr"] <= 1.2),
+                })
+
+        # ------------------------------------------------------------------
+        # D) XAUUSD SPOT: 4H DONCHIAN 30/15 TRAILING + 1D EMA200 (SL 2×ATR)
+        # ------------------------------------------------------------------
+        elif mode == "xau_donchian" and len(ohlc_4h) >= 50:
+            fetched_keys.add(f"{key}|4H")
+            dc = detect_donchian_setup(ohlc_4h, ohlc_d1, d1_bias=d1_bias, decimals=decimals, entry_lb=30, exit_lb=15, atr_sl_mult=2.0)
+            if dc:
+                is_active = dc["state"] == "active_trend"
+                # ID pro active_trend je vázané na přesný čas průrazové svíčky (stabilní hned po close i po otevření další svíčky)
+                if is_active:
+                    bo_ts = dc.get("breakout_at") or dc["created_at"]
+                    zid = f"{key}|4H|DONCHIAN_ACTIVE|{dc['direction']}|{bo_ts}"
+                    dist_raw = abs(price - dc["trailing_sl"])
+                    dist_atr = round(dist_raw / dc["atr_4h"], 2) if dc["atr_4h"] > 0 else 0.0
+                    order_type = f"AKTIVNÍ {dc['direction']} ({dc['open_r']:+.1f}R)"
+                else:
+                    # Čekající breakout úroveň zobrazíme v tabulce, ale nespamujeme při každé 4H změně high/low
+                    zid = f"{key}|4H|DONCHIAN_WAIT|{dc['direction']}"
+                    dist_raw = dc["dist_to_breakout"]
+                    dist_atr = dc["dist_atr"]
+                    order_type = "ČEKÁ LONG (30b Close)" if dc["direction"] == "LONG" else "ČEKÁ SHORT (30b Close)"
+
+                all_valid_ids.add(zid)
+                limits.append({
+                    "zone_id": zid,
+                    "key": key,
+                    "yf": sym,
+                    "group": item["group"],
+                    "mode": "xau_donchian",
+                    "donchian_state": dc["state"],
+                    "timeframe": "4H",
+                    "strategy_label": "4H Donchian 30/15",
+                    "order_type": order_type,
+                    "direction": dc["direction"],
+                    "d1_bias": d1_bias,
+                    "price": round(price, decimals),
+                    "entry": dc["entry"],
+                    "distal": dc["init_sl"],
+                    "sl": dc["trailing_sl"] if is_active else dc["init_sl"],
+                    "trailing_sl": dc["trailing_sl"],
+                    "tp": None,
+                    "tp_poi": None,
+                    "rr_to_poi": None,
+                    "open_r": dc.get("open_r", 0.0),
+                    "decimals": decimals,
+                    "distance": round(dist_raw * pip_mult, 1),
+                    "distance_pct": round((dist_raw / price) * 100.0, 2) if price > 0 else 0.0,
+                    "distance_atr": dist_atr,
+                    "risk_size": dc["risk_size"],
+                    "width": dc["risk_size"],
+                    "unit": unit,
+                    "sl_buffer_pct": 0,
+                    "a_plus": a_plus,
+                    "vol_confirmed": False,
+                    "leg_vol_mult": None,
+                    "corr_group": None,
+                    "created_at": dc["created_at"],
+                    "bars_ago": dc.get("bars_in_trade", 0),
+                    "age_days": None,
+                    "days_left": None,
+                    "expires_at": None,
+                    "max_age_days": None,
+                    "is_fresh_24h": bool(is_active and dc.get("bars_in_trade", 99) <= 6),
+                    "near_zone": bool((not is_active) and dist_atr <= 0.8),
+                    "suppress_new_alert": not is_active,
+                })
+
+    limits.sort(key=lambda x: (0 if x.get("donchian_state") == "active_trend" else 1, x["distance_atr"], x["distance_pct"]))
+    return limits, fetched_keys, all_valid_ids, expected_keys
+
+
+def compute_active_limits(refresh: bool = False) -> list[dict]:
+    limits, _, _, _ = _compute_active_limits_with_meta(refresh=refresh)
+    return limits
+
+
+def _is_zone_expired(info: dict, now_utc: datetime) -> bool:
+    if info.get("mode") == "xau_donchian":
+        return False
+    max_days = info.get("max_age_days")
+    if max_days is None:
+        tf = info.get("timeframe", "4H")
+        max_days = MAX_ZONE_AGE_DAYS_1D if tf == "1D" else MAX_ZONE_AGE_DAYS_4H
+    created_s = info.get("created_at")
+    if created_s:
+        try:
+            fmt = "%Y-%m-%d %H:%M" if len(str(created_s)) > 10 else "%Y-%m-%d"
+            cdt = datetime.strptime(str(created_s), fmt)
+            return (now_utc - cdt).total_seconds() >= float(max_days) * 86400.0
+        except Exception:
+            pass
+    exp_s = info.get("expires_at")
+    if exp_s:
+        try:
+            edt = datetime.strptime(str(exp_s)[:10], "%Y-%m-%d")
+            return now_utc >= edt
+        except Exception:
+            pass
+    return False
+
+
+def sync_limits_and_alerts(
+    refresh: bool = False,
+    send_notifications: bool = False,
+    ignore_enabled_flag: bool = False,
+) -> dict:
+    if send_notifications:
+        with _DISPATCH_LOCK:
+            return _sync_limits_and_alerts_impl(
+                refresh=refresh,
+                send_notifications=True,
+                ignore_enabled_flag=ignore_enabled_flag,
+            )
+    return _sync_limits_and_alerts_impl(refresh=refresh, send_notifications=False, ignore_enabled_flag=False)
+
+
+def _sync_limits_and_alerts_impl(
+    refresh: bool = False,
+    send_notifications: bool = False,
+    ignore_enabled_flag: bool = False,
+) -> dict:
+    cfg = load_alerts_config()
+    has_channel = bool(cfg.get("discord_webhook") or (cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id")))
+    can_send = bool(send_notifications and has_channel and (ignore_enabled_flag or cfg.get("enabled")))
+    limits, fetched_keys, all_valid_ids, expected_keys = _compute_active_limits_with_meta(refresh=refresh)
+    now_local = datetime.now()
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    now_str = now_local.strftime("%Y-%m-%d %H:%M:%S")
+    pending_dispatches = []
+
+    with _ALERTS_LOCK:
+        st = _load_state_unlocked()
+        # Ochrana proti salvě notifikací při přepnutí verze strategie (např. ze staré 4H na P4_v1)
+        if st.get("strategy_version") != STRATEGY_VERSION:
+            st["strategy_version"] = STRATEGY_VERSION
+            st["initialized"] = False
+            st["known_zones"] = {}
+            st["near_notified"] = []
+            st["invalidated_notified"] = []
+            st["expired_notified"] = []
+
+        known = st.setdefault("known_zones", {})
+        placed = st.setdefault("placed_zones", {})
+        near_list = _dedup_ordered_ids(st.get("near_notified", []))
+        inv_list = _dedup_ordered_ids(st.get("invalidated_notified", []))
+        exp_list = _dedup_ordered_ids(st.get("expired_notified", []))
+        near_notified = set(near_list)
+        inv_notified = set(inv_list)
+        exp_notified = set(exp_list)
+        was_initialized = bool(st.get("initialized", False))
+        has_enough_data = len(fetched_keys) >= max(1, len(expected_keys) // 2)
+
+        active_ids = {lim["zone_id"] for lim in limits}
+        valid_ids = active_ids | all_valid_ids
+
+        # Mapovat aktivní/označené pozice (C1 Risk Guard: Max. 4 aktivní pozice · Same-pair zámek ON · Kor. zámek OFF)
+        placed_by_group: dict[str, list[str]] = {}
+        placed_by_key: dict[str, list[tuple[str, str]]] = {}
+        active_placed_count = 0
+        for zid, pinfo in placed.items():
+            if zid in valid_ids:
+                active_placed_count += 1
+                p_key = pinfo.get("key") or known.get(zid, {}).get("key") or zid.split("|", 1)[0]
+                p_lbl = (
+                    pinfo.get("strategy_label")
+                    or known.get(zid, {}).get("strategy_label")
+                    or ("1D S&D" if "|1D|" in zid else "4H")
+                )
+                if p_key:
+                    placed_by_key.setdefault(p_key, []).append((zid, p_lbl))
+                    g = CORR_GROUPS.get(p_key)
+                    if g:
+                        placed_by_group.setdefault(g, []).append(p_key)
+
+        for lim in limits:
+            zid = lim["zone_id"]
+            lim["is_placed"] = zid in placed
+            grp = lim.get("corr_group")
+            corr_conflicts = (
+                [k for k in placed_by_group.get(grp, []) if k != lim["key"]]
+                if (CORR_GROUP_LOCK and grp) else []
+            )
+            same_pair_conflicts = (
+                [lbl for (ozid, lbl) in placed_by_key.get(lim["key"], []) if ozid != zid]
+                if SAME_PAIR_LOCK else []
+            )
+            lim["corr_conflict_with"] = sorted(set(corr_conflicts))
+            lim["same_pair_conflict_with"] = sorted(set(same_pair_conflicts))
+            lim["max_pos_reached"] = (not lim["is_placed"]) and (active_placed_count >= MAX_CONCURRENT_POSITIONS)
+
+            snap = {
+                "key": lim["key"],
+                "mode": lim["mode"],
+                "timeframe": lim.get("timeframe", "4H"),
+                "strategy_label": lim.get("strategy_label", ""),
+                "order_type": lim["order_type"],
+                "entry": lim["entry"],
+                "sl": lim["sl"],
+                "trailing_sl": lim.get("trailing_sl"),
+                "tp": lim.get("tp"),
+                "decimals": lim["decimals"],
+                "created_at": lim.get("created_at"),
+                "expires_at": lim.get("expires_at"),
+                "max_age_days": lim.get("max_age_days"),
+            }
+
+            suppress = bool(lim.get("suppress_new_alert"))
+            if zid not in known:
+                already_handled_new = (not was_initialized) or suppress or (not has_channel and not send_notifications)
+                known[zid] = {
+                    "first_seen": now_str,
+                    "acked": (not was_initialized) or suppress,
+                    "new_alert_sent": already_handled_new,
+                    "last_notified_trailing_sl": lim.get("trailing_sl"),
+                    **snap,
+                }
+            else:
+                prev_k = known[zid]
+                if "new_alert_sent" not in prev_k:
+                    prev_k["new_alert_sent"] = True
+                if (
+                    was_initialized
+                    and can_send
+                    and lim.get("mode") == "xau_donchian"
+                    and lim.get("donchian_state") == "active_trend"
+                    and lim.get("trailing_sl") is not None
+                    and prev_k.get("new_alert_sent", True)
+                ):
+                    prev_trail = prev_k.get("last_notified_trailing_sl")
+                    if prev_trail is None:
+                        prev_trail = prev_k.get("trailing_sl") or prev_k.get("sl")
+                        if prev_trail is not None:
+                            prev_k["last_notified_trailing_sl"] = float(prev_trail)
+                    new_trail = float(lim["trailing_sl"])
+                    if prev_trail is not None:
+                        prev_trail_f = float(prev_trail)
+                        is_long = lim.get("direction") == "LONG"
+                        moved_fav = (
+                            (new_trail >= prev_trail_f + 0.50)
+                            if is_long
+                            else (new_trail <= prev_trail_f - 0.50)
+                        )
+                        if moved_fav:
+                            pending_dispatches.append((
+                                "trailing_update",
+                                {**lim, "prev_trailing_sl": prev_trail_f},
+                            ))
+                prev_k.update(snap)
+
+            if not was_initialized:
+                lim["is_new"] = bool(lim["is_fresh_24h"] and not lim["is_placed"] and not suppress)
+            else:
+                lim["is_new"] = (not known[zid].get("acked", False)) and (not lim["is_placed"]) and (not suppress)
+                if (
+                    can_send
+                    and cfg.get("notify_new_zone")
+                    and not suppress
+                    and not known[zid].get("new_alert_sent", True)
+                ):
+                    pending_dispatches.append(("new", lim))
+
+            # Alert na přiblížení ceny k limitu (pokud uživatel výslovně zapnul)
+            if (
+                was_initialized
+                and can_send
+                and cfg.get("notify_near_zone")
+                and not suppress
+                and lim["distance_atr"] <= float(cfg.get("near_atr_threshold", 0.8))
+                and zid not in near_notified
+            ):
+                pending_dispatches.append(("near", lim))
+
+        # 1. Zadané limity v MT5/TV, které už nejsou platné
+        stale_placed = []
+        for zid, pinfo in placed.items():
+            if zid in valid_ids:
+                continue
+            meta = {**known.get(zid, {}), **pinfo}
+            z_key = meta.get("key") or zid.split("|", 1)[0]
+            z_tf = meta.get("timeframe") or ("1D" if "|1D|" in zid else "4H")
+            fetched_token = f"{z_key}|{z_tf}"
+            expired = _is_zone_expired(meta, now_utc) if meta.get("mode") != "xau_donchian" else False
+            if (not expired) and (fetched_token not in fetched_keys):
+                continue
+            reason = "expired" if expired else "invalidated"
+            item_stale = {"zone_id": zid, "reason": reason, **meta}
+            stale_placed.append(item_stale)
+            if was_initialized and can_send:
+                if expired and cfg.get("notify_expired", True) and zid not in exp_notified:
+                    pending_dispatches.append(("expired", item_stale))
+                elif (not expired) and cfg.get("notify_invalidated") and zid not in inv_notified:
+                    pending_dispatches.append(("invalidated", item_stale))
+
+        # 2. Expirace i zneplatnění sledovaných zón pro 24/7 bota + průběžný úklid mrtvých zón
+        for zid in list(known.keys()):
+            if zid in valid_ids or zid in placed:
+                continue
+            if "DONCHIAN_WAIT" in zid:
+                known.pop(zid, None)
+                continue
+            if zid in exp_notified or zid in inv_notified:
+                known.pop(zid, None)
+                continue
+            if was_initialized and can_send:
+                kinfo = known[zid]
+                z_key = kinfo.get("key") or zid.split("|", 1)[0]
+                z_tf = kinfo.get("timeframe") or ("1D" if "|1D|" in zid else "4H")
+                fetched_token = f"{z_key}|{z_tf}"
+                is_dc = kinfo.get("mode") == "xau_donchian"
+                if (not is_dc) and _is_zone_expired(kinfo, now_utc):
+                    if cfg.get("notify_expired", True):
+                        pending_dispatches.append(("expired", {"zone_id": zid, "reason": "expired", **kinfo}))
+                    else:
+                        known.pop(zid, None)
+                elif fetched_token in fetched_keys:
+                    if cfg.get("notify_invalidated", True):
+                        pending_dispatches.append(("invalidated", {"zone_id": zid, "reason": "invalidated", **kinfo}))
+                    else:
+                        known.pop(zid, None)
+
+        if len(known) > 350:
+            dead_ids = [old_id for old_id in known if old_id not in valid_ids and old_id not in placed]
+            dead_ids.sort(key=lambda oid: str(known[oid].get("first_seen", "")))
+            for old_id in dead_ids:
+                known.pop(old_id, None)
+                if len(known) <= 240:
+                    break
+
+        if was_initialized or has_enough_data:
+            st["initialized"] = True
+        st["near_notified"] = near_list[-500:]
+        st["invalidated_notified"] = inv_list[-500:]
+        st["expired_notified"] = exp_list[-500:]
+        st["last_check"] = now_str
+        _save_state_unlocked(st)
+
+    esc = html.escape
+    sent_events = []
+    delivered_dispatches: list[tuple[str, dict]] = []
+    err_msgs = []
+    for kind, item in pending_dispatches:
+        if kind in {"new", "near"}:
+            title, plain, tg_html, col = _format_limit_alert_payload(item, kind, placed_count=active_placed_count)
+        elif kind == "trailing_update":
+            dec = int(item.get("decimals", 2) or 2)
+            prev_s = f"{float(item['prev_trailing_sl']):.{dec}f}"
+            new_s = f"{float(item['trailing_sl']):.{dec}f}"
+            entry_s = f"{float(item['entry']):.{dec}f}"
+            price_s = f"{float(item['price']):.{dec}f}"
+            delta = abs(float(item["trailing_sl"]) - float(item["prev_trailing_sl"]))
+            open_r = float(item.get("open_r", 0.0) or 0.0)
+            direction = item.get("direction", "")
+            arrow = "📈" if direction == "LONG" else "📉"
+            title = f"{arrow} POSUŇ TRAILING SL NA {item.get('key', 'XAUUSD')} ({direction}): {prev_s} → {new_s}"
+            plain = [
+                f"**Aktivní trend:** `{direction}` z `{item.get('created_at', '—')}` · Entry `{entry_s}` · Cena `{price_s}` (**{open_r:+.1f}R**)",
+                f"**Starý SL:** `{prev_s}` → **Nový 15-bar Trailing SL:** `{new_s}` (+{delta:.1f} b. do zisku)",
+                f"👉 Otevři MT5 a posuň Stop Loss na `{new_s}` (vždy jen směrem do zisku, bez pevného TP).",
+            ]
+            tg_html = (
+                f"<b>{esc(title)}</b>\n"
+                f"Entry: <code>{esc(entry_s)}</code> · Cena: <code>{esc(price_s)}</code> (<b>{open_r:+.1f}R</b>)\n"
+                f"Starý SL: <code>{esc(prev_s)}</code> → Nový SL: <code>{esc(new_s)}</code> (+{delta:.1f} b.)\n"
+                f"👉 Otevři MT5 a posuň Stop Loss na <code>{esc(new_s)}</code>."
+            )
+            col = 0x10B981
+        elif kind == "expired":
+            dec = int(item.get("decimals", 5) or 5)
+            e_txt = f"{float(item['entry']):.{dec}f}" if item.get("entry") is not None else "—"
+            sl_txt = f"{float(item['sl']):.{dec}f}" if item.get("sl") is not None else "—"
+            max_d = item.get("max_age_days") or (MAX_ZONE_AGE_DAYS_1D if item.get("timeframe") == "1D" else MAX_ZONE_AGE_DAYS_4H)
+            tf_lbl = item.get("timeframe", "4H")
+            created_txt = str(item.get("created_at", "—"))
+            title = f"⏰ LIMIT VYPRŠEL ({max_d} DNŮ): {item.get('key', '')} {item.get('order_type', '')}"
+            plain = [
+                f"{tf_lbl} zóna z `{created_txt}` překročila životnost **{max_d} dnů** (Entry `{e_txt}` · SL `{sl_txt}`).",
+                "👉 Zruš čekající limit v MT5 / TradingView.",
+            ]
+            tg_html = (
+                f"<b>{esc(title)}</b>\n"
+                f"Vznik: {esc(created_txt)} · Entry: <code>{esc(e_txt)}</code> · SL: <code>{esc(sl_txt)}</code>\n"
+                f"Zóna překročila limit <b>{esc(str(max_d))} dnů</b> – smaž čekající limit v MT5 / TradingView!"
+            )
+            col = 0xEF4444
+        else:
+            dec = int(item.get("decimals", 5) or 5)
+            e_txt = f"{float(item['entry']):.{dec}f}" if item.get("entry") is not None else "—"
+            sl_txt = f"{float(item['sl']):.{dec}f}" if item.get("sl") is not None else "—"
+            is_dc = item.get("mode") == "xau_donchian"
+            if is_dc:
+                title = "🏁 XAUUSD DONCHIAN 30/15 VÝSTUP (TRAILING STOP)"
+                plain = [
+                    f"Aktivní trendový obchod z `{item.get('created_at', '—')}` (Entry `{e_txt}`) zasáhl 15-bar Trailing Stop (`{sl_txt}`).",
+                    "👉 Zkontroluj uzavření pozice v MT5 a čekej na další 30-bar průraz.",
+                ]
+                tg_html = (
+                    f"<b>{esc(title)}</b>\n"
+                    f"Entry: <code>{esc(e_txt)}</code> · Trailing SL: <code>{esc(sl_txt)}</code>\n"
+                    f"Zasažen 15-bar Trailing Stop – zkontroluj uzavření v MT5."
+                )
+            else:
+                tf_lbl = item.get("timeframe", "4H")
+                title = f"⚠️ {tf_lbl} ZÓNA UŽ NEPLATÍ: {item.get('key', '')} {item.get('order_type', '')}"
+                plain = [
+                    f"{tf_lbl} zóna na Entry `{e_txt}` (SL `{sl_txt}`) už není mezi čerstvými zónami ve směru 1D.",
+                    "👉 Zkontroluj v MT5 / TradingView: pokud se limit nevyplnil, raději ho smaž.",
+                ]
+                tg_html = (
+                    f"<b>{esc(title)}</b>\n"
+                    f"Entry: <code>{esc(e_txt)}</code> · SL: <code>{esc(sl_txt)}</code>\n"
+                    f"Zóna přestala platit (vyplněno / mitigováno / otočený 1D trend). Zkontroluj v MT5!"
+                )
+            col = 0xF59E0B
+
+        res = dispatch_alert(cfg, kind, title, plain, tg_html, color=col)
+        if res["channels"]:
+            delivered_dispatches.append((kind, item))
+            sent_events.append({"ts": now_str, "type": kind, "title": title, "channels": res["channels"]})
+        if res["errors"]:
+            err_msgs.extend(res["errors"])
+        if len(pending_dispatches) > 1:
+            time.sleep(0.45)
+
+    with _ALERTS_LOCK:
+        st = _load_state_unlocked()
+        known = st.setdefault("known_zones", {})
+        placed = st.setdefault("placed_zones", {})
+        for kind, item in delivered_dispatches:
+            zid = item.get("zone_id")
+            if not zid:
+                continue
+            if kind == "new":
+                if zid in known:
+                    known[zid]["new_alert_sent"] = True
+            elif kind == "trailing_update":
+                if zid in known and item.get("trailing_sl") is not None:
+                    known[zid]["last_notified_trailing_sl"] = float(item["trailing_sl"])
+            elif kind == "near":
+                st["near_notified"] = _append_notified_id(st.get("near_notified", []), zid)
+            elif kind == "expired":
+                st["expired_notified"] = _append_notified_id(st.get("expired_notified", []), zid)
+                if zid not in placed:
+                    known.pop(zid, None)
+            elif kind == "invalidated":
+                st["invalidated_notified"] = _append_notified_id(st.get("invalidated_notified", []), zid)
+                if zid not in placed:
+                    known.pop(zid, None)
+
+        if sent_events:
+            st["last_alert"] = now_str
+            hist = st.get("history", [])
+            st["history"] = (sent_events + hist)[:20]
+        if err_msgs:
+            st["last_error"] = " | ".join(err_msgs)
+        elif sent_events:
+            st["last_error"] = None
+        _save_state_unlocked(st)
+        alerts_status = {
+            "enabled": bool(cfg.get("enabled")),
+            "interval_minutes": int(cfg.get("interval_minutes", 15)),
+            "has_discord": bool(cfg.get("discord_webhook")),
+            "has_telegram": bool(cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id")),
+            "last_check": st.get("last_check"),
+            "last_alert": st.get("last_alert"),
+            "last_error": st.get("last_error"),
+            "history": st.get("history", [])[:8],
+            "strategy_version": STRATEGY_VERSION,
+        }
+
+    summary = {
+        "total": len(limits),
+        "count_4h": sum(1 for x in limits if x.get("timeframe") == "4H"),
+        "count_1d": sum(1 for x in limits if x.get("timeframe") == "1D"),
+        "new_count": sum(1 for x in limits if x["is_new"]),
+        "unplaced_count": sum(1 for x in limits if not x["is_placed"]),
+        "near_count": sum(1 for x in limits if x["near_zone"]),
+        "placed_count": active_placed_count,
+        "max_positions": MAX_CONCURRENT_POSITIONS,
+        "risk_usd": RECOMMENDED_RISK_USD,
+        "stale_count": len(stale_placed),
+    }
+
+    return {
+        "limits": limits,
+        "stale_placed": stale_placed,
+        "summary": summary,
+        "alerts_status": alerts_status,
+        "alerts_sent_now": len(sent_events),
+        "delivery_errors": err_msgs,
+        "fetched_count": len(fetched_keys),
+        "expected_count": len(expected_keys),
+        "missing_feeds": sorted(expected_keys - fetched_keys),
+    }
+
+
+def _alert_watcher_loop():
+    last_run_mono = 0.0
+    # Krátká pauza po startu serveru, aby nebrzdil první načtení stránky
+    _WATCHER_STOP.wait(8.0)
+    while not _WATCHER_STOP.is_set():
+        cfg = load_alerts_config()
+        has_channel = bool(cfg.get("discord_webhook") or (cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id")))
+        interval_sec = max(300, int(cfg.get("interval_minutes", 15)) * 60)
+        now = time.monotonic()
+
+        if cfg.get("enabled") and has_channel and (now - last_run_mono >= interval_sec):
+            last_run_mono = now
+            try:
+                sync_limits_and_alerts(refresh=True, send_notifications=True)
+            except Exception as e:
+                with _ALERTS_LOCK:
+                    st = _load_state_unlocked()
+                    st["last_error"] = f"Watcher chyba: {e}"
+                    _save_state_unlocked(st)
+
+        _WATCHER_WAKE.wait(timeout=30.0)
+        _WATCHER_WAKE.clear()
+
+
+class PlaceLimitRequest(BaseModel):
+    zone_id: str
+    placed: bool
+    key: str = ""
+    mode: str = ""
+    timeframe: str = ""
+    strategy_label: str = ""
+    order_type: str = ""
+    entry: float | None = None
+    sl: float | None = None
+    tp: float | None = None
+    decimals: int = 5
+    unit: str = "pipů"
+    created_at: str | None = None
+    expires_at: str | None = None
+    max_age_days: int | None = None
+
+
+class AlertsConfigRequest(BaseModel):
+    enabled: bool = False
+    interval_minutes: int = 15
+    notify_new_zone: bool = True
+    notify_near_zone: bool = False
+    near_atr_threshold: float = 0.8
+    notify_invalidated: bool = True
+    notify_expired: bool = True
+    discord_webhook: str = ""
+    telegram_bot_token: str = ""
+    telegram_chat_id: str = ""
+
+
+class TelegramDetectRequest(BaseModel):
+    bot_token: str
+
+
+@app.get("/api/limits")
+def api_get_limits(refresh: bool = Query(False)):
+    return sync_limits_and_alerts(refresh=refresh, send_notifications=False)
+
+
+@app.post("/api/limits/place")
+def api_place_limit(req: PlaceLimitRequest):
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with _ALERTS_LOCK:
+        st = _load_state_unlocked()
+        placed = st.setdefault("placed_zones", {})
+        known = st.setdefault("known_zones", {})
+        if req.placed:
+            placed[req.zone_id] = {
+                "placed_at": now_str,
+                "key": req.key,
+                "mode": req.mode,
+                "timeframe": req.timeframe,
+                "strategy_label": req.strategy_label,
+                "order_type": req.order_type,
+                "entry": req.entry,
+                "sl": req.sl,
+                "tp": req.tp,
+                "decimals": req.decimals,
+                "unit": req.unit,
+                "created_at": req.created_at,
+                "expires_at": req.expires_at,
+                "max_age_days": req.max_age_days,
+            }
+            if req.zone_id in known:
+                known[req.zone_id]["acked"] = True
+        else:
+            placed.pop(req.zone_id, None)
+        _save_state_unlocked(st)
+    return {"ok": True, "zone_id": req.zone_id, "placed": req.placed}
+
+
+@app.post("/api/limits/ack-all")
+def api_ack_all_limits():
+    with _ALERTS_LOCK:
+        st = _load_state_unlocked()
+        for info in st.setdefault("known_zones", {}).values():
+            info["acked"] = True
+        _save_state_unlocked(st)
+    return {"ok": True}
+
+
+@app.get("/api/alerts/config")
+def api_get_alerts_config():
+    cfg = load_alerts_config()
+    with _ALERTS_LOCK:
+        st = _load_state_unlocked()
+    return {
+        "config": cfg,
+        "status": {
+            "last_check": st.get("last_check"),
+            "last_alert": st.get("last_alert"),
+            "last_error": st.get("last_error"),
+            "history": st.get("history", [])[:10],
+        },
+    }
+
+
+@app.post("/api/alerts/config")
+def api_save_alerts_config(req: AlertsConfigRequest):
+    cfg = save_alerts_config(req.model_dump())
+    return {"ok": True, "config": cfg}
+
+
+@app.post("/api/alerts/test")
+def api_test_alerts(req: AlertsConfigRequest | None = None):
+    cfg = save_alerts_config(req.model_dump()) if req is not None else load_alerts_config()
+    if not cfg.get("discord_webhook") and not (cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id")):
+        raise HTTPException(status_code=400, detail="Vyplň nejdřív Discord Webhook URL nebo Telegram Bot Token + Chat ID.")
+
+    title = "✅ Test upozornění – Local Market Toolset (P4 Hybrid · C1)"
+    plain = [
+        "Napojení funguje! Sleduji strategii **P4 Aktivní 4H + 1D Hybrid (C1)** (20 FX 1D S&D + 7 FX 4H FVG+BOS + XAUUSD 4H Donchian 30/15 + US100 4H Vol 1.2× S&D).",
+        f"• **FTMO $10k Risk Guard (C1):** `${RECOMMENDED_RISK_USD}` (0,5 %) · Max. **{MAX_CONCURRENT_POSITIONS} aktivní pozice** · Same-pair zámek (1D/4H) · Kor. zámek OFF",
+    ]
+    tg_html = (
+        "<b>✅ Test upozornění – Local Market Toolset (P4 Hybrid · C1)</b>\n"
+        "Napojení funguje! Sleduji <b>20 FX (1D S&amp;D)</b> + <b>7 FX (4H FVG+BOS)</b> + <b>XAUUSD (4H Donchian 30/15)</b> + <b>US100 (4H Vol 1.2× S&amp;D)</b>.\n"
+        f"Risk Guard (C1): <code>${RECOMMENDED_RISK_USD}</code> (0,5 %) · Max <b>{MAX_CONCURRENT_POSITIONS} aktivní pozice</b> · Same-pair zámek."
+    )
+    res = dispatch_alert(cfg, "test", title, plain, tg_html, color=0x10B981)
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with _ALERTS_LOCK:
+        st = _load_state_unlocked()
+        if res["channels"]:
+            st["last_alert"] = now_str
+            st["last_error"] = None
+            st["history"] = ([{"ts": now_str, "type": "test", "title": title, "channels": res["channels"]}] + st.get("history", []))[:20]
+        elif res["errors"]:
+            st["last_error"] = " | ".join(res["errors"])
+        _save_state_unlocked(st)
+    return {"ok": bool(res["channels"]) and not res["errors"], **res}
+
+
+@app.post("/api/alerts/check-now")
+def api_check_alerts_now():
+    cfg = load_alerts_config()
+    if not cfg.get("discord_webhook") and not (cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id")):
+        raise HTTPException(
+            status_code=400,
+            detail="Nejdřív vyplň a ulož Discord Webhook URL nebo Telegram Bot Token + Chat ID.",
+        )
+    return sync_limits_and_alerts(refresh=True, send_notifications=True, ignore_enabled_flag=True)
+
+
+@app.post("/api/alerts/telegram-detect-chat")
+def api_telegram_detect_chat(req: TelegramDetectRequest):
+    token = req.bot_token.strip()
+    if not token:
+        raise HTTPException(status_code=400, detail="Zadej nejdřív Telegram Bot Token od @BotFather.")
+    url = f"https://api.telegram.org/bot{token}/getUpdates"
+    req_http = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (LocalMarketToolset/1.0)"})
+    try:
+        with urllib.request.urlopen(req_http, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"Nepodařilo se spojit s Telegramem: {e}")
+
+    if not data.get("ok"):
+        raise HTTPException(status_code=400, detail=data.get("description", "Neplatný Bot Token."))
+
+    results = data.get("result", [])
+    for upd in reversed(results):
+        msg = upd.get("message") or upd.get("edited_message") or upd.get("channel_post")
+        if msg and msg.get("chat", {}).get("id") is not None:
+            chat = msg["chat"]
+            return {
+                "ok": True,
+                "chat_id": str(chat["id"]),
+                "label": chat.get("username") or chat.get("first_name") or chat.get("title") or "Chat nalezen",
+            }
+    raise HTTPException(
+        status_code=404,
+        detail="Zatím žádná zpráva. Otevři svého bota v Telegramu, napiš mu /start a klikni znovu na Zjistit Chat ID.",
+    )
