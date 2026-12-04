@@ -330,7 +330,12 @@
   "near_notified": [],
   "invalidated_notified": [],
   "expired_notified": [],
-  "last_check": "2026-12-04 13:30:45",
+  "pinned_dashboard": {
+    "discord_message_id": "1578403924497670275",
+    "discord_webhook_hash": "b2bea448f0ad5c9f",
+    "updated_at": "04.12.2026 14:33 CET"
+  },
+  "last_check": "2026-12-04 13:33:40",
   "last_alert": null,
   "last_error": null,
   "history": []
