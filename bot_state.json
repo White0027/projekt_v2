@@ -13,11 +13,11 @@
       "strategy_label": "4H Donchian 30/15",
       "order_type": "ČEKÁ SHORT (30b Close)",
       "entry": 3570.62,
-      "sl": 3658.38,
+      "sl": 3655.37,
       "trailing_sl": 3777.95,
       "tp": null,
       "decimals": 2,
-      "created_at": "2026-12-04 02:00",
+      "created_at": "2026-12-04 06:00",
       "expires_at": null,
       "max_age_days": null
     },
@@ -330,7 +330,7 @@
   "near_notified": [],
   "invalidated_notified": [],
   "expired_notified": [],
-  "last_check": "2026-12-04 08:43:11",
+  "last_check": "2026-12-04 10:07:32",
   "last_alert": null,
   "last_error": null,
   "history": []
