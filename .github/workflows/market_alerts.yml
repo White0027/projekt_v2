@@ -1,12 +1,12 @@
 name: 24/7 Market Limit Alerts
 
 on:
-  schedule:
-    # Přesně 7 min po zavření každé 4H NY-Close svíčky v ZIMĚ (02,06,10,14,18,22 UTC)
-    # i v LÉTĚ (01,05,09,13,17,21 UTC) – řeší automaticky letní/zimní čas bez ručních úprav!
-    # Celkem ~272 běhů měsíčně (~300 min = jen ~15 % z 2 000 free minut na soukromém repu).
-    - cron: '7 1,2,5,6,9,10,13,14,17,18,21,22 * * 1-5'
-    - cron: '7 21,22 * * 0'
+  # schedule:
+      # Přesně 7 min po zavření každé 4H NY-Close svíčky v ZIMĚ (02,06,10,14,18,22 UTC)
+      # i v LÉTĚ (01,05,09,13,17,21 UTC) – řeší automaticky letní/zimní čas bez ručních úprav!
+      # Celkem ~272 běhů měsíčně (~300 min = jen ~15 % z 2 000 free minut na soukromém repu).
+    # - cron: '7 1,2,5,6,9,10,13,14,17,18,21,22 * * 1-5'
+    # - cron: '7 21,22 * * 0'
   workflow_dispatch:
 
 permissions:
