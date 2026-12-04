@@ -99,6 +99,9 @@ def run_once() -> int:
                 f"({lim['distance_atr']}x ATR) | {dl}"
             )
 
+        pin_dashboard = _env_bool("PIN_DASHBOARD", True)
+        had_error = False
+
         # Při prvním spuštění nové strategie P4 poslat 1 čisté úvodní shrnutí bez salvy starých zón
         if (not was_initialized) and has_channel and (not dry_run):
             esc = html.escape
@@ -116,7 +119,7 @@ def run_once() -> int:
                 f"FTMO $10k Risk Guard (C1): **${main.RECOMMENDED_RISK_USD} (0,5 %)** · **Max. {main.MAX_CONCURRENT_POSITIONS} aktivní pozice** · Same-pair zámek (1D/4H) · Kor. zámek OFF.",
                 f"Aktuálně sleduji **{len(limits)}** setupů ({c_4h}× 4H, {c_1d}× 1D) – nejbližší:",
                 *top_lines,
-                "Od teď ti přijde zpráva jen při **novém setupu / průrazu**, **posunu Trailing SL na zlatě** nebo když sledovaný limit **přestane platit / vyprší**.",
+                "📌 Kompletní seřazený přehled najdeš v **připnuté zprávě** (tiše se aktualizuje při každé kontrole).",
             ]
             tg_top = "\n".join(
                 f"• <b>{esc(str(l['key']))} [{esc(str(l.get('strategy_label', '')))}] {esc(str(l['order_type']))}</b>: "
@@ -128,18 +131,28 @@ def run_once() -> int:
                 f"Risk Guard (C1): <code>${main.RECOMMENDED_RISK_USD}</code> (0,5 %) · Max <b>{main.MAX_CONCURRENT_POSITIONS} aktivní pozice</b> · Same-pair zámek\n"
                 f"Sleduji <b>{len(limits)}</b> setupů ({c_4h}× 4H, {c_1d}× 1D):\n"
                 f"{tg_top}\n"
-                f"Od teď píšu jen při <b>novém setupu / Donchian průrazu</b>, <b>posunu Trailing SL na XAU</b> nebo <b>zrušení / expiraci</b>."
+                f"📌 Kompletní seřazený přehled je v <b>připnuté zprávě nahoře v chatu</b>."
             )
             init_res = main.dispatch_alert(cfg, "init", title, plain, tg_html, color=0x10B981)
             print("Úvodní potvrzení odesláno:", init_res.get("channels"), "Chyby:", init_res.get("errors"))
             if (not init_res.get("channels")) or init_res.get("errors"):
-                return 1
+                had_error = True
         else:
             print(f"Odesláno upozornění v tomto běhu: {res.get('alerts_sent_now', 0)}")
             delivery_errors = res.get("delivery_errors") or []
             if delivery_errors:
                 print("CHYBA DORUČENÍ:", " | ".join(delivery_errors))
-                return 1
+                had_error = True
+
+        # Vytvořit nebo tiše aktualizovat připnutý přehled (Telegram pin + edit / Discord PATCH)
+        if pin_dashboard and has_channel and (not dry_run):
+            pin_res = main.sync_pinned_dashboard(cfg, limits)
+            print("Připnutý přehled (Pinned Dashboard):", pin_res.get("actions"), "Chyby:", pin_res.get("errors"))
+            if (not pin_res.get("channels")) or pin_res.get("errors"):
+                had_error = True
+
+        if had_error:
+            return 1
 
     return 0
 

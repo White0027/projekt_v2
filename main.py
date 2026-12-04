@@ -1,9 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+import hashlib
 import html
 import logging
 from pathlib import Path
+import urllib.parse
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -1530,6 +1532,7 @@ def _default_alerts_state() -> dict:
         "near_notified": [],
         "invalidated_notified": [],
         "expired_notified": [],
+        "pinned_dashboard": {},
         "last_check": None,
         "last_alert": None,
         "last_error": None,
@@ -1591,27 +1594,49 @@ def _save_state_unlocked(state: dict) -> None:
     ALERTS_STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _http_post_json(url: str, payload: dict, timeout: int = 10, max_retries: int = 3) -> tuple[bool, str]:
-    body = json.dumps(payload).encode("utf-8")
+def _prague_now_str(with_year: bool = False) -> str:
+    try:
+        prague_ts = pd.Timestamp(datetime.now(timezone.utc)).tz_convert("Europe/Prague")
+        tz_abbr = prague_ts.tzname() or "CET"
+        fmt = "%d.%m.%Y %H:%M" if with_year else "%d.%m. %H:%M"
+        return f"{prague_ts.strftime(fmt)} {tz_abbr}"
+    except Exception:
+        fmt = "%d.%m.%Y %H:%M" if with_year else "%d.%m. %H:%M"
+        return datetime.now().strftime(fmt)
+
+
+def _http_request_json(
+    url: str,
+    payload: dict | None,
+    method: str = "POST",
+    timeout: int = 10,
+    max_retries: int = 3,
+) -> tuple[bool, str, dict | None, int]:
+    body = json.dumps(payload).encode("utf-8") if payload is not None else None
+    headers = {"User-Agent": "LocalMarketToolset/1.0"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+
     for attempt in range(max_retries):
-        req = urllib.request.Request(
-            url,
-            data=body,
-            headers={
-                "Content-Type": "application/json",
-                "User-Agent": "LocalMarketToolset/1.0",
-            },
-            method="POST",
-        )
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                status = getattr(resp, "status", 200)
+                status = int(getattr(resp, "status", 200))
+                raw_bytes = resp.read()
+                parsed_resp = None
+                if raw_bytes:
+                    try:
+                        decoded = json.loads(raw_bytes.decode("utf-8", errors="ignore"))
+                        if isinstance(decoded, dict):
+                            parsed_resp = decoded
+                    except Exception:
+                        parsed_resp = None
                 if 200 <= status < 300:
-                    return True, "OK"
-                return False, f"HTTP {status}"
+                    return True, "OK", parsed_resp, status
+                return False, f"HTTP {status}", parsed_resp, status
         except urllib.error.HTTPError as e:
             try:
-                err_body = e.read().decode("utf-8", errors="ignore")[:220]
+                err_body = e.read().decode("utf-8", errors="ignore")[:260]
             except Exception:
                 err_body = str(e)
             if e.code == 429 and attempt < max_retries - 1:
@@ -1631,13 +1656,18 @@ def _http_post_json(url: str, payload: dict, timeout: int = 10, max_retries: int
                         pass
                 time.sleep(max(0.5, min(10.0, retry_after)))
                 continue
-            return False, f"HTTP {e.code}: {err_body}"
+            return False, f"HTTP {e.code}: {err_body}", None, int(e.code)
         except Exception as e:
             if attempt < max_retries - 1:
                 time.sleep(1.0 * (attempt + 1))
                 continue
-            return False, str(e)
-    return False, "Max retries exceeded"
+            return False, str(e), None, 0
+    return False, "Max retries exceeded", None, 0
+
+
+def _http_post_json(url: str, payload: dict, timeout: int = 10, max_retries: int = 3) -> tuple[bool, str]:
+    ok, msg, _, _ = _http_request_json(url, payload, method="POST", timeout=timeout, max_retries=max_retries)
+    return ok, msg
 
 
 def send_discord_message(webhook_url: str, title: str, lines: list[str], color: int = 0x0EA5E9) -> tuple[bool, str]:
@@ -1650,7 +1680,7 @@ def send_discord_message(webhook_url: str, title: str, lines: list[str], color: 
                 "title": title[:250],
                 "description": "\n".join(lines)[:3800],
                 "color": color,
-                "footer": {"text": f"Local Market Toolset · {datetime.now().strftime('%d.%m.%Y %H:%M')}"},
+                "footer": {"text": f"Local Market Toolset · {_prague_now_str(with_year=True)}"},
             }
         ],
     }
@@ -1692,6 +1722,310 @@ def dispatch_alert(cfg: dict, kind: str, title: str, plain_lines: list[str], tg_
             errors.append(f"Telegram: {msg}")
 
     return {"results": results, "channels": channels_sent, "errors": errors}
+
+
+def _short_secret_hash(val: str) -> str:
+    return hashlib.sha256(val.strip().encode("utf-8")).hexdigest()[:16]
+
+
+def _discord_webhook_url_with_wait(webhook_url: str) -> str:
+    parts = urllib.parse.urlsplit(webhook_url.strip())
+    q = dict(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+    q["wait"] = "true"
+    clean_path = parts.path.rstrip("/")
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, clean_path, urllib.parse.urlencode(q), ""))
+
+
+def _discord_webhook_edit_url(webhook_url: str, message_id: str) -> str:
+    parts = urllib.parse.urlsplit(webhook_url.strip())
+    q = dict(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+    q.pop("wait", None)
+    clean_path = f"{parts.path.rstrip('/')}/messages/{urllib.parse.quote(str(message_id).strip())}"
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, clean_path, urllib.parse.urlencode(q), ""))
+
+
+def format_pinned_dashboard(limits: list[dict]) -> dict:
+    esc = html.escape
+    ts_short = _prague_now_str(with_year=False)
+    ts_full = _prague_now_str(with_year=True)
+
+    xau = next((x for x in limits if x.get("mode") == "xau_donchian"), None)
+    sd_limits = sorted(
+        [x for x in limits if x.get("mode") != "xau_donchian"],
+        key=lambda x: (float(x.get("distance_atr", 99.0)), float(x.get("distance_pct", 99.0))),
+    )
+    c_4h = sum(1 for x in sd_limits if x.get("timeframe") == "4H")
+    c_1d = sum(1 for x in sd_limits if x.get("timeframe") == "1D")
+
+    title = "📌 ŽIVÝ PŘEHLED P4 SETUPŮ (od nejbližšího)"
+
+    tg_header_lines = [
+        f"<b>{esc(title)}</b>",
+        f"🕒 Aktualizováno: <code>{esc(ts_short)}</code> · Limitů: <b>{len(sd_limits)}</b> ({c_4h}× 4H, {c_1d}× 1D)",
+        f"🛡️ C1: Risk <code>${RECOMMENDED_RISK_USD}</code> (0,5 %) · <b>Max {MAX_CONCURRENT_POSITIONS} pozice</b> · Same-pair zámek",
+    ]
+    dc_header_lines = [
+        f"🕒 **Aktualizováno:** `{ts_short}` · **Limitů:** **{len(sd_limits)}** ({c_4h}× 4H, {c_1d}× 1D)",
+        f"🛡️ **C1:** Risk `${RECOMMENDED_RISK_USD}` (0,5 %) · **Max {MAX_CONCURRENT_POSITIONS} pozice** · Same-pair zámek (neber 1D+4H stejný pár)",
+    ]
+
+    if xau is not None:
+        x_dec = int(xau.get("decimals", 2) or 2)
+        x_dir = str(xau.get("direction", ""))
+        x_entry = f"{float(xau['entry']):.{x_dec}f}"
+        x_sl = f"{float(xau['sl']):.{x_dec}f}"
+        x_price = f"{float(xau['price']):.{x_dec}f}"
+        if xau.get("donchian_state") == "active_trend":
+            open_r = float(xau.get("open_r", 0.0) or 0.0)
+            tg_header_lines.append("")
+            tg_header_lines.append(
+                f"🥇 <b>XAUUSD [4H Donchian]: 🚀 AKTIVNÍ {esc(x_dir)} ({open_r:+.1f}R)</b>\n"
+                f"   Vstup: <code>{esc(x_entry)}</code> · <b>15b Trail SL:</b> <code>{esc(x_sl)}</code> · Cena: <code>{esc(x_price)}</code>"
+            )
+            dc_header_lines.append("")
+            dc_header_lines.append(
+                f"🥇 **XAUUSD [4H Donchian]: 🚀 AKTIVNÍ {x_dir} ({open_r:+.1f}R)**\n"
+                f"   Vstup: `{x_entry}` · **15b Trail SL:** `{x_sl}` · Cena: `{x_price}`"
+            )
+        else:
+            x_atr = float(xau.get("distance_atr", 0.0) or 0.0)
+            bo_word = "nad" if x_dir == "LONG" else "pod"
+            tg_header_lines.append("")
+            tg_header_lines.append(
+                f"🥇 <b>XAUUSD [4H Donchian]:</b> ⏳ Čeká 4H Close {esc(x_dir)}\n"
+                f"   Průraz {bo_word} <code>{esc(x_entry)}</code> ({x_atr:.2f}× ATR) · SL 2×ATR: <code>{esc(x_sl)}</code>"
+            )
+            dc_header_lines.append("")
+            dc_header_lines.append(
+                f"🥇 **XAUUSD [4H Donchian]:** ⏳ Čeká 4H Close {x_dir}\n"
+                f"   Průraz {bo_word} `{x_entry}` ({x_atr:.2f}× ATR) · SL 2×ATR: `{x_sl}`"
+            )
+
+    tg_header_lines.append("")
+    tg_header_lines.append("🎯 <b>ČEKAJÍCÍ LIMITY (po TP/SL ber 1. volný shora):</b>")
+    dc_header_lines.append("")
+    dc_header_lines.append("🎯 **ČEKAJÍCÍ LIMITY (po TP/SL ber 1. volný shora):**")
+
+    tg_footer = "\n\n💡 <i>🔥 ≤0.8 ATR (blízko) · 🟢 ≤1.5 ATR · ⭐A+ 4H TL · ⚠️POI &lt;2R</i>"
+    dc_footer_inline = "\n\n💡 *🔥 ≤0.8 ATR (blízko) · 🟢 ≤1.5 ATR · ⭐A+ 4H TL · ⚠️POI <2R*"
+
+    tg_body = "\n".join(tg_header_lines)
+    dc_body = "\n".join(dc_header_lines)
+
+    if not sd_limits:
+        tg_body += "\n• Momentálně žádný čerstvý limit ve směru 1D EMA200."
+        dc_body += "\n• Momentálně žádný čerstvý limit ve směru 1D EMA200."
+    else:
+        tg_included = 0
+        dc_included = 0
+        last_tg_atr = 0.0
+        last_dc_atr = 0.0
+
+        for idx, lim in enumerate(sd_limits, start=1):
+            dec = int(lim.get("decimals", 5) or 5)
+            atr_d = float(lim.get("distance_atr", 99.0))
+            icon = "🔥" if atr_d <= 0.8 else ("🟢" if atr_d <= 1.5 else "⚪")
+            side = "BUY" if lim.get("direction") == "LONG" else "SELL"
+            strat = str(lim.get("strategy_label") or lim.get("timeframe") or "")
+            key = str(lim.get("key", ""))
+            dist = lim.get("distance", 0)
+            unit = str(lim.get("unit", ""))
+
+            entry_s = f"{float(lim['entry']):.{dec}f}"
+            sl_s = f"{float(lim['sl']):.{dec}f}"
+            tp_s = f"{float(lim['tp']):.{dec}f}" if lim.get("tp") is not None else "—"
+
+            badges_tg = ""
+            badges_dc = ""
+            if lim.get("a_plus"):
+                badges_tg += " ⭐A+"
+                badges_dc += " ⭐A+"
+            days_left = lim.get("days_left")
+            if days_left is not None and float(days_left) <= 7.0:
+                d_int = max(0, int(round(float(days_left))))
+                badges_tg += f" ⏰{d_int}d"
+                badges_dc += f" ⏰{d_int}d"
+
+            poi_tg = ""
+            poi_dc = ""
+            if lim.get("rr_to_poi") is not None:
+                poi_r = float(lim["rr_to_poi"])
+                warn = "⚠️" if poi_r < 2.0 else ""
+                poi_tg = f" · {warn}POI {poi_r:.1f}R"
+                poi_dc = f" · {warn}POI {poi_r:.1f}R"
+
+            item_tg = (
+                f"\n<b>{idx}. {icon} {esc(key)}</b> [{esc(strat)}] {side}{badges_tg} · <b>{atr_d:.2f}× ATR</b> ({esc(str(dist))} {esc(unit)})\n"
+                f"   E: <code>{esc(entry_s)}</code> · SL: <code>{esc(sl_s)}</code> · TP: <code>{esc(tp_s)}</code>{poi_tg}"
+            )
+            item_dc = (
+                f"\n**{idx}. {icon} {key}** [{strat}] {side}{badges_dc} · **{atr_d:.2f}× ATR** ({dist} {unit})\n"
+                f"   E: `{entry_s}` · SL: `{sl_s}` · TP: `{tp_s}`{poi_dc}"
+            )
+
+            if tg_included == idx - 1 and (len(tg_body) + len(item_tg) + len(tg_footer) + 90) <= 3950:
+                tg_body += item_tg
+                tg_included += 1
+                last_tg_atr = atr_d
+
+            if dc_included == idx - 1 and (len(dc_body) + len(item_dc) + len(dc_footer_inline) + 90) <= 3850:
+                dc_body += item_dc
+                dc_included += 1
+                last_dc_atr = atr_d
+
+        rem_tg = len(sd_limits) - tg_included
+        if rem_tg > 0:
+            tg_body += f"\n<i>… + dalších {rem_tg} vzdálenějších zón (&gt; {last_tg_atr:.1f}× ATR)</i>"
+        rem_dc = len(sd_limits) - dc_included
+        if rem_dc > 0:
+            dc_body += f"\n*… + dalších {rem_dc} vzdálenějších zón (> {last_dc_atr:.1f}× ATR)*"
+
+    tg_html = tg_body + tg_footer
+    discord_desc = dc_body + dc_footer_inline
+    discord_footer = f"📌 Připni si tuto zprávu v kanálu · Tiše aktualizováno: {ts_full}"
+
+    return {
+        "title": title,
+        "tg_html": tg_html,
+        "discord_desc": discord_desc,
+        "discord_footer": discord_footer,
+        "color": 0x0EA5E9,
+    }
+
+
+def sync_pinned_dashboard(cfg: dict, limits: list[dict]) -> dict:
+    """
+    Vytvoří nebo potichu (bez pípání) aktualizuje připnutou zprávu se seřazeným přehledem všech platných P4 setupů
+    v Telegramu (automatické pinChatMessage + editMessageText) i Discordu (PATCH webhook zprávy).
+    """
+    rendered = format_pinned_dashboard(limits)
+    with _ALERTS_LOCK:
+        st = _load_state_unlocked()
+        pin_state = dict(st.get("pinned_dashboard") or {})
+
+    channels_ok: list[str] = []
+    actions: dict[str, str] = {}
+    errors: list[str] = []
+
+    # 1. Telegram (sendMessage + pinChatMessage -> tichý editMessageText)
+    tg_token = str(cfg.get("telegram_bot_token") or "").strip()
+    tg_chat_id = str(cfg.get("telegram_chat_id") or "").strip()
+    if tg_token and tg_chat_id:
+        tg_hash = _short_secret_hash(tg_chat_id)
+        stored_msg_id = pin_state.get("telegram_message_id")
+        if pin_state.get("telegram_chat_hash") != tg_hash:
+            stored_msg_id = None
+
+        need_create_tg = stored_msg_id is None
+        if stored_msg_id is not None:
+            edit_url = f"https://api.telegram.org/bot{tg_token}/editMessageText"
+            edit_payload = {
+                "chat_id": tg_chat_id,
+                "message_id": int(stored_msg_id),
+                "text": rendered["tg_html"],
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+            }
+            ok, err, _, status_code = _http_request_json(edit_url, edit_payload, method="POST")
+            err_low = err.lower()
+            if ok or (status_code == 400 and "message is not modified" in err_low):
+                channels_ok.append("Telegram")
+                actions["telegram"] = "unchanged" if (not ok) else "updated"
+                if not pin_state.get("telegram_pinned", False):
+                    pin_url = f"https://api.telegram.org/bot{tg_token}/pinChatMessage"
+                    p_ok, p_err, _, _ = _http_request_json(
+                        pin_url,
+                        {"chat_id": tg_chat_id, "message_id": int(stored_msg_id), "disable_notification": True},
+                        method="POST",
+                    )
+                    if p_ok or "not_modified" in p_err.lower():
+                        pin_state["telegram_pinned"] = True
+            elif status_code == 400 and any(
+                tok in err_low for tok in ("message to edit not found", "message_id_invalid", "message can't be edited")
+            ):
+                need_create_tg = True
+            else:
+                errors.append(f"Telegram dashboard: {err}")
+
+        if need_create_tg:
+            send_url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
+            send_payload = {
+                "chat_id": tg_chat_id,
+                "text": rendered["tg_html"],
+                "parse_mode": "HTML",
+                "disable_web_page_preview": True,
+                "disable_notification": True,
+            }
+            ok, err, resp_data, _ = _http_request_json(send_url, send_payload, method="POST")
+            new_msg_id = ((resp_data or {}).get("result") or {}).get("message_id") if ok else None
+            if ok and new_msg_id is not None:
+                pin_state["telegram_message_id"] = int(new_msg_id)
+                pin_state["telegram_chat_hash"] = tg_hash
+                pin_url = f"https://api.telegram.org/bot{tg_token}/pinChatMessage"
+                p_ok, p_err, _, _ = _http_request_json(
+                    pin_url,
+                    {"chat_id": tg_chat_id, "message_id": int(new_msg_id), "disable_notification": True},
+                    method="POST",
+                )
+                pinned_ok = bool(p_ok or "not_modified" in p_err.lower())
+                pin_state["telegram_pinned"] = pinned_ok
+                channels_ok.append("Telegram")
+                actions["telegram"] = "created_and_pinned" if pinned_ok else "created"
+            else:
+                errors.append(f"Telegram dashboard: {err}")
+
+    # 2. Discord Webhook (POST ?wait=true -> tichý PATCH /messages/{id})
+    dc_webhook = str(cfg.get("discord_webhook") or "").strip()
+    if dc_webhook:
+        wh_hash = _short_secret_hash(dc_webhook)
+        stored_dc_id = str(pin_state.get("discord_message_id") or "").strip() or None
+        if pin_state.get("discord_webhook_hash") != wh_hash:
+            stored_dc_id = None
+
+        dc_payload = {
+            "username": "Market Toolset Bot",
+            "embeds": [
+                {
+                    "title": rendered["title"][:250],
+                    "description": rendered["discord_desc"][:4000],
+                    "color": rendered["color"],
+                    "footer": {"text": rendered["discord_footer"][:200]},
+                }
+            ],
+        }
+
+        need_create_dc = stored_dc_id is None
+        if stored_dc_id is not None:
+            patch_url = _discord_webhook_edit_url(dc_webhook, stored_dc_id)
+            ok, err, _, status_code = _http_request_json(patch_url, dc_payload, method="PATCH")
+            if ok:
+                channels_ok.append("Discord")
+                actions["discord"] = "updated"
+            elif status_code == 404 or "10008" in err or "unknown message" in err.lower():
+                need_create_dc = True
+            else:
+                errors.append(f"Discord dashboard: {err}")
+
+        if need_create_dc:
+            post_url = _discord_webhook_url_with_wait(dc_webhook)
+            ok, err, resp_data, _ = _http_request_json(post_url, dc_payload, method="POST")
+            new_dc_id = str((resp_data or {}).get("id") or "").strip() if ok else ""
+            if ok and new_dc_id:
+                pin_state["discord_message_id"] = new_dc_id
+                pin_state["discord_webhook_hash"] = wh_hash
+                channels_ok.append("Discord")
+                actions["discord"] = "created"
+            else:
+                errors.append(f"Discord dashboard: {err}")
+
+    if channels_ok:
+        pin_state["updated_at"] = _prague_now_str(with_year=True)
+        with _ALERTS_LOCK:
+            st = _load_state_unlocked()
+            st["pinned_dashboard"] = pin_state
+            _save_state_unlocked(st)
+
+    return {"channels": channels_ok, "actions": actions, "errors": errors}
 
 
 def _format_limit_alert_payload(lim: dict, kind: str, placed_count: int = 0) -> tuple[str, list[str], str, int]:
