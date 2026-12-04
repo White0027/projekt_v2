@@ -1,0 +1,11 @@
+# Python prostředí a cache
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# CITLIVÉ LOKÁLNÍ SOUBORY – NIKDY NENAHRÁVAT NA GITHUB!
+# (Discord Webhook a Telegram Bot Token patří výhradně do GitHub Secrets!)
+alerts_config.json
+alerts_state.json
+.env
