@@ -375,14 +375,14 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "07.12.2026 00:16",
+    "updated_at": "07.12.2026 00:31",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-06 23:16:42",
+  "last_check": "2026-12-06 23:31:43",
   "last_alert": "2026-12-04 22:01:36",
   "last_error": null,
   "history": [
