@@ -19,7 +19,8 @@
       "decimals": 2,
       "created_at": "2026-12-07 06:00",
       "expires_at": null,
-      "max_age_days": null
+      "max_age_days": null,
+      "direction": "SHORT"
     },
     "USDJPY|1D|DEMAND|2026-12-01|159.618": {
       "first_seen": "2026-12-04 08:10:34",
@@ -38,7 +39,8 @@
       "decimals": 3,
       "created_at": "2026-12-01",
       "expires_at": "2027-05-30",
-      "max_age_days": 180
+      "max_age_days": 180,
+      "direction": "LONG"
     },
     "EURNZD|1D|DEMAND|2026-10-28|1.97240": {
       "first_seen": "2026-12-04 08:10:34",
@@ -57,7 +59,8 @@
       "decimals": 5,
       "created_at": "2026-10-28",
       "expires_at": "2027-04-26",
-      "max_age_days": 180
+      "max_age_days": 180,
+      "direction": "LONG"
     },
     "GBPAUD|1D|DEMAND|2026-11-05|1.92456": {
       "first_seen": "2026-12-04 08:10:34",
@@ -76,7 +79,8 @@
       "decimals": 5,
       "created_at": "2026-11-05",
       "expires_at": "2027-05-04",
-      "max_age_days": 180
+      "max_age_days": 180,
+      "direction": "LONG"
     },
     "USDCAD|1D|DEMAND|2026-11-06|1.40183": {
       "first_seen": "2026-12-04 08:10:34",
@@ -95,7 +99,8 @@
       "decimals": 5,
       "created_at": "2026-11-06",
       "expires_at": "2027-05-05",
-      "max_age_days": 180
+      "max_age_days": 180,
+      "direction": "LONG"
     },
     "US100.CASH|4H_VOL|SUPPLY|2026-11-13 14:00|28196.62": {
       "first_seen": "2026-12-04 08:10:34",
@@ -114,7 +119,8 @@
       "decimals": 2,
       "created_at": "2026-11-13 14:00",
       "expires_at": "2027-01-02",
-      "max_age_days": 50
+      "max_age_days": 50,
+      "direction": "SHORT"
     },
     "AUDJPY|1D|SUPPLY|2026-11-05|110.436": {
       "first_seen": "2026-12-04 08:10:34",
@@ -133,7 +139,8 @@
       "decimals": 3,
       "created_at": "2026-11-05",
       "expires_at": "2027-05-04",
-      "max_age_days": 180
+      "max_age_days": 180,
+      "direction": "SHORT"
     },
     "GBPCHF|1D|DEMAND|2026-07-06|1.07385": {
       "first_seen": "2026-12-04 08:10:34",
@@ -152,7 +159,8 @@
       "decimals": 5,
       "created_at": "2026-07-06",
       "expires_at": "2027-01-02",
-      "max_age_days": 180
+      "max_age_days": 180,
+      "direction": "LONG"
     },
     "EURCHF|1D|SUPPLY|2026-10-01|0.94548": {
       "first_seen": "2026-12-04 08:10:34",
@@ -171,7 +179,8 @@
       "decimals": 5,
       "created_at": "2026-10-01",
       "expires_at": "2027-03-30",
-      "max_age_days": 180
+      "max_age_days": 180,
+      "direction": "SHORT"
     },
     "GBPJPY|1D|SUPPLY|2026-09-02|216.359": {
       "first_seen": "2026-12-04 08:10:34",
@@ -190,7 +199,8 @@
       "decimals": 3,
       "created_at": "2026-09-02",
       "expires_at": "2027-03-01",
-      "max_age_days": 180
+      "max_age_days": 180,
+      "direction": "SHORT"
     },
     "AUDUSD|1D|SUPPLY|2026-11-05|0.69644": {
       "first_seen": "2026-12-04 08:10:34",
@@ -209,7 +219,8 @@
       "decimals": 5,
       "created_at": "2026-11-05",
       "expires_at": "2027-05-04",
-      "max_age_days": 180
+      "max_age_days": 180,
+      "direction": "SHORT"
     },
     "AUDCAD|1D|SUPPLY|2026-10-15|0.99225": {
       "first_seen": "2026-12-04 08:10:34",
@@ -228,7 +239,8 @@
       "decimals": 5,
       "created_at": "2026-10-15",
       "expires_at": "2027-04-13",
-      "max_age_days": 180
+      "max_age_days": 180,
+      "direction": "SHORT"
     },
     "EURGBP|1D|SUPPLY|2026-09-30|0.85705": {
       "first_seen": "2026-12-04 08:10:34",
@@ -247,7 +259,8 @@
       "decimals": 5,
       "created_at": "2026-09-30",
       "expires_at": "2027-03-29",
-      "max_age_days": 180
+      "max_age_days": 180,
+      "direction": "SHORT"
     },
     "EURUSD|1D|SUPPLY|2026-10-01|1.13290": {
       "first_seen": "2026-12-04 08:10:34",
@@ -266,7 +279,8 @@
       "decimals": 5,
       "created_at": "2026-10-01",
       "expires_at": "2027-03-30",
-      "max_age_days": 180
+      "max_age_days": 180,
+      "direction": "SHORT"
     },
     "EURJPY|1D|SUPPLY|2026-09-02|185.245": {
       "first_seen": "2026-12-04 08:10:34",
@@ -285,7 +299,8 @@
       "decimals": 3,
       "created_at": "2026-09-02",
       "expires_at": "2027-03-01",
-      "max_age_days": 180
+      "max_age_days": 180,
+      "direction": "SHORT"
     },
     "NZDUSD|4H_FB|SUPPLY|2026-10-28 01:00|0.56751": {
       "first_seen": "2026-12-04 08:10:34",
@@ -304,7 +319,8 @@
       "decimals": 5,
       "created_at": "2026-10-28 01:00",
       "expires_at": "2026-12-17",
-      "max_age_days": 50
+      "max_age_days": 50,
+      "direction": "SHORT"
     },
     "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611": {
       "first_seen": "2026-12-04 14:03:44",
@@ -323,7 +339,8 @@
       "decimals": 5,
       "created_at": "2026-11-12 14:00",
       "expires_at": "2027-01-01",
-      "max_age_days": 50
+      "max_age_days": 50,
+      "direction": "SHORT"
     },
     "EURAUD|1D|DEMAND|2026-11-05|1.60574": {
       "first_seen": "2026-12-04 22:01:36",
@@ -342,13 +359,15 @@
       "decimals": 5,
       "created_at": "2026-11-05",
       "expires_at": "2027-05-04",
-      "max_age_days": 180
+      "max_age_days": 180,
+      "direction": "LONG"
     }
   },
   "placed_zones": {},
   "near_notified": [
     "EURCAD|4H_FB|SUPPLY|2026-12-04 10:00|1.54192"
   ],
+  "activated_notified": [],
   "invalidated_notified": [
     "GBPUSD|4H_FB|SUPPLY|2026-12-03 02:00|1.29987",
     "EURCAD|4H_FB|SUPPLY|2026-12-04 10:00|1.54192"
@@ -357,14 +376,14 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "07.12.2026 13:31",
+    "updated_at": "07.12.2026 13:46",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-07 12:31:31",
+  "last_check": "2026-12-07 12:46:42",
   "last_alert": "2026-12-07 10:01:45",
   "last_error": null,
   "history": [
