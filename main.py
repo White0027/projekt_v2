@@ -1515,6 +1515,7 @@ def _default_alerts_config() -> dict:
         "notify_new_zone": True,
         "notify_near_zone": False,
         "near_atr_threshold": 0.8,
+        "notify_activated": True,
         "notify_invalidated": True,
         "notify_expired": True,
         "discord_webhook": "",
@@ -1530,6 +1531,7 @@ def _default_alerts_state() -> dict:
         "known_zones": {},
         "placed_zones": {},
         "near_notified": [],
+        "activated_notified": [],
         "invalidated_notified": [],
         "expired_notified": [],
         "pinned_dashboard": {},
@@ -1782,6 +1784,25 @@ def _discord_webhook_edit_url(webhook_url: str, message_id: str) -> str:
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, clean_path, urllib.parse.urlencode(q), ""))
 
 
+def _format_poi_lines(lim: dict, decimals: int) -> tuple[str, str]:
+    """Vrátí (discord_line, tg_html_line) pro protější POI s cenou, nebo ('', '') pokud POI není nebo je 1:2R."""
+    rr_val = lim.get("rr_to_poi")
+    if rr_val is None:
+        return "", ""
+    poi_r = float(rr_val)
+    if round(poi_r, 1) == 2.0:
+        return "", ""
+    warn = " ⚠️" if poi_r < 2.0 else ""
+    tp_poi = lim.get("tp_poi")
+    if tp_poi is not None:
+        poi_s = f"{float(tp_poi):.{decimals}f}"
+        return (
+            f"*POI {poi_r:.1f}R:* `{poi_s}`{warn}",
+            f"<i>POI {poi_r:.1f}R:</i> <code>{html.escape(poi_s)}</code>{warn}",
+        )
+    return f"*POI {poi_r:.1f}R*{warn}", f"<i>POI {poi_r:.1f}R</i>{warn}"
+
+
 def format_pinned_dashboard(limits: list[dict]) -> dict:
     esc = html.escape
     ts_short = _prague_now_str(with_year=False)
@@ -1848,13 +1869,9 @@ def format_pinned_dashboard(limits: list[dict]) -> dict:
             sl_s = f"{float(lim['sl']):.{dec}f}"
             tp_s = f"{float(lim['tp']):.{dec}f}" if lim.get("tp") is not None else "—"
 
-            poi_tg = ""
-            poi_dc = ""
-            if lim.get("rr_to_poi") is not None:
-                poi_r = float(lim["rr_to_poi"])
-                warn = " ⚠️" if poi_r < 2.0 else ""
-                poi_tg = f"\n<i>POI {poi_r:.1f}R</i>{warn}"
-                poi_dc = f"\n*POI {poi_r:.1f}R*{warn}"
+            poi_dc_line, poi_tg_line = _format_poi_lines(lim, dec)
+            poi_tg = f"\n{poi_tg_line}" if poi_tg_line else ""
+            poi_dc = f"\n{poi_dc_line}" if poi_dc_line else ""
 
             sep = "\n" if idx == 1 else "\n\n"
             item_tg = (
@@ -2069,6 +2086,8 @@ def _format_limit_alert_payload(lim: dict, kind: str, placed_count: int = 0) -> 
         ]
         return title, plain_lines, "\n".join(tg_lines), color
 
+    poi_dc_line, poi_tg_line = _format_poi_lines(lim, dec)
+
     if kind == "new":
         title = f"🆕 {lim['key']} {side}{star}"
         plain_lines = [
@@ -2082,6 +2101,9 @@ def _format_limit_alert_payload(lim: dict, kind: str, placed_count: int = 0) -> 
             f"SL: <code>{esc(sl_s)}</code>",
             f"TP (1:2R): <code>{esc(tp_s)}</code>",
         ]
+        if poi_dc_line:
+            plain_lines.append(poi_dc_line)
+            tg_lines.append(poi_tg_line)
         return title, plain_lines, "\n".join(tg_lines), color
 
     # kind == "near"
@@ -2091,19 +2113,24 @@ def _format_limit_alert_payload(lim: dict, kind: str, placed_count: int = 0) -> 
         f"Entry: `{entry_s}`",
         f"SL: `{sl_s}`",
         f"TP (1:2R): `{tp_s}`",
-        "Price approaching zone",
     ]
     tg_lines = [
         f"<b>{esc(title)}</b>",
         f"Entry: <code>{esc(entry_s)}</code>",
         f"SL: <code>{esc(sl_s)}</code>",
         f"TP (1:2R): <code>{esc(tp_s)}</code>",
-        "Price approaching zone",
     ]
+    if poi_dc_line:
+        plain_lines.append(poi_dc_line)
+        tg_lines.append(poi_tg_line)
+    plain_lines.append("Price approaching zone")
+    tg_lines.append("Price approaching zone")
     return title, plain_lines, "\n".join(tg_lines), color
 
 
-def _compute_active_limits_with_meta(refresh: bool = False) -> tuple[list[dict], set[str], set[str], set[str]]:
+def _compute_active_limits_with_meta(
+    refresh: bool = False,
+) -> tuple[list[dict], set[str], set[str], set[str], dict[str, dict]]:
     items_to_scan = [item for item in WATCHLIST if item["mode"] != "btc_manual"]
     expected_keys: set[str] = set()
     for item in items_to_scan:
@@ -2140,6 +2167,7 @@ def _compute_active_limits_with_meta(refresh: bool = False) -> tuple[list[dict],
     limits = []
     fetched_keys: set[str] = set()
     all_valid_ids: set[str] = set()
+    market_context: dict[str, dict] = {}
 
     for item, ohlc_d1, ohlc_1h in loaded:
         mode = item["mode"]
@@ -2164,6 +2192,12 @@ def _compute_active_limits_with_meta(refresh: bool = False) -> tuple[list[dict],
         # ------------------------------------------------------------------
         if mode == "fx_p4":
             fetched_keys.add(f"{key}|1D")
+            market_context[f"{key}|1D"] = {
+                "df": ohlc_d1,
+                "d1_bias": d1_bias,
+                "price": price,
+                "decimals": decimals,
+            }
             sd_1d = detect_fresh_sd_zones(
                 ohlc_d1, symbol=sym, decimals=decimals, timeframe="1D",
                 sl_buffer=0.0, min_vol_mult=0.0, d1_bias=d1_bias,
@@ -2222,6 +2256,12 @@ def _compute_active_limits_with_meta(refresh: bool = False) -> tuple[list[dict],
             # --------------------------------------------------------------
             if key in FX_4H_FB_PAIRS and len(ohlc_4h) >= 35:
                 fetched_keys.add(f"{key}|4H")
+                market_context[f"{key}|4H"] = {
+                    "df": ohlc_4h,
+                    "d1_bias": d1_bias,
+                    "price": price,
+                    "decimals": decimals,
+                }
                 sd_4h = detect_fresh_sd_zones(
                     ohlc_4h, symbol=sym, decimals=decimals, timeframe="4H",
                     sl_buffer=0.0, min_vol_mult=0.0, d1_bias=d1_bias,
@@ -2281,6 +2321,12 @@ def _compute_active_limits_with_meta(refresh: bool = False) -> tuple[list[dict],
         # ------------------------------------------------------------------
         elif mode == "us100_vol_sd" and len(ohlc_4h) >= 35:
             fetched_keys.add(f"{key}|4H")
+            market_context[f"{key}|4H"] = {
+                "df": ohlc_4h,
+                "d1_bias": d1_bias,
+                "price": price,
+                "decimals": decimals,
+            }
             sd_4h = detect_fresh_sd_zones(
                 ohlc_4h, symbol=sym, decimals=decimals, timeframe="4H",
                 sl_buffer=0.20, min_vol_mult=1.2, d1_bias=d1_bias,
@@ -2339,6 +2385,12 @@ def _compute_active_limits_with_meta(refresh: bool = False) -> tuple[list[dict],
         # ------------------------------------------------------------------
         elif mode == "xau_donchian" and len(ohlc_4h) >= 50:
             fetched_keys.add(f"{key}|4H")
+            market_context[f"{key}|4H"] = {
+                "df": ohlc_4h,
+                "d1_bias": d1_bias,
+                "price": price,
+                "decimals": decimals,
+            }
             dc = detect_donchian_setup(ohlc_4h, ohlc_d1, d1_bias=d1_bias, decimals=decimals, entry_lb=30, exit_lb=15, atr_sl_mult=2.0)
             if dc:
                 is_active = dc["state"] == "active_trend"
@@ -2402,15 +2454,32 @@ def _compute_active_limits_with_meta(refresh: bool = False) -> tuple[list[dict],
                 })
 
     limits.sort(key=lambda x: (0 if x.get("donchian_state") == "active_trend" else 1, x["distance_atr"], x["distance_pct"]))
-    return limits, fetched_keys, all_valid_ids, expected_keys
+    return limits, fetched_keys, all_valid_ids, expected_keys, market_context
 
 
 def compute_active_limits(refresh: bool = False) -> list[dict]:
-    limits, _, _, _ = _compute_active_limits_with_meta(refresh=refresh)
+    limits, _, _, _, _ = _compute_active_limits_with_meta(refresh=refresh)
     return limits
 
 
-def _is_zone_expired(info: dict, now_utc: datetime) -> bool:
+def _infer_zone_direction(zid: str, info: dict) -> str | None:
+    d = str(info.get("direction") or "").upper()
+    if d in {"LONG", "SHORT"}:
+        return d
+    ot = str(info.get("order_type") or "").upper()
+    if "BUY" in ot or "LONG" in ot:
+        return "LONG"
+    if "SELL" in ot or "SHORT" in ot:
+        return "SHORT"
+    zid_u = str(zid or "").upper()
+    if "|DEMAND|" in zid_u:
+        return "LONG"
+    if "|SUPPLY|" in zid_u:
+        return "SHORT"
+    return None
+
+
+def _is_zone_expired(info: dict, now_utc: datetime, df: pd.DataFrame | None = None) -> bool:
     if info.get("mode") == "xau_donchian":
         return False
     max_days = info.get("max_age_days")
@@ -2422,7 +2491,16 @@ def _is_zone_expired(info: dict, now_utc: datetime) -> bool:
         try:
             fmt = "%Y-%m-%d %H:%M" if len(str(created_s)) > 10 else "%Y-%m-%d"
             cdt = datetime.strptime(str(created_s), fmt)
-            return (now_utc - cdt).total_seconds() >= float(max_days) * 86400.0
+            if (now_utc - cdt).total_seconds() >= float(max_days) * 86400.0:
+                return True
+            if df is not None and not df.empty:
+                last_ts = pd.Timestamp(df.index[-1])
+                if last_ts.tz is not None:
+                    last_ts = last_ts.tz_convert("UTC").tz_localize(None)
+                bar_age_days = round(max(0.0, float((last_ts - pd.Timestamp(cdt)).total_seconds() / 86400.0)), 1)
+                if bar_age_days > float(max_days):
+                    return True
+            return False
         except Exception:
             pass
     exp_s = info.get("expires_at")
@@ -2433,6 +2511,118 @@ def _is_zone_expired(info: dict, now_utc: datetime) -> bool:
         except Exception:
             pass
     return False
+
+
+def _classify_disappeared_zone(
+    zid: str,
+    info: dict,
+    market_ctx: dict | None,
+    now_utc: datetime,
+) -> dict:
+    """
+    Rozliší, proč sledovaná zóna zmizela z čekajících limitů:
+      - 'activated': cena dosáhla Entry (proximal) -> limit se aktivoval / vyplnil (NERUŠIT)
+      - 'expired': zóna vypršela (50 d. pro 4H / 180 d. pro 1D) bez aktivace -> zrušit limit
+      - 'invalidated': zóna přestala platit bez aktivace (např. změna 1D EMA200 trendu) -> zrušit limit
+    """
+    if info.get("mode") == "xau_donchian":
+        return {"reason": "invalidated", "detail": "stop_hit", "sl_touched": True}
+
+    df = market_ctx.get("df") if market_ctx else None
+    expired = _is_zone_expired(info, now_utc, df=df)
+    direction = _infer_zone_direction(zid, info)
+    entry_raw = info.get("entry")
+    sl_raw = info.get("sl")
+
+    touched_entry = False
+    sl_touched = False
+    first_hit_ts = None
+
+    if df is not None and (not df.empty) and entry_raw is not None and direction in {"LONG", "SHORT"}:
+        entry = float(entry_raw)
+        sl = float(sl_raw) if sl_raw is not None else None
+        dec = int(info.get("decimals") or (market_ctx.get("decimals") if market_ctx else 5) or 5)
+        eps = 0.5 * (10.0 ** (-dec))
+        curr_price = (
+            float(market_ctx["price"])
+            if (market_ctx and market_ctx.get("price") is not None)
+            else float(df["Close"].iloc[-1])
+        )
+
+        post = None
+        created_s = info.get("created_at")
+        if created_s:
+            try:
+                created_ts = pd.Timestamp(str(created_s))
+                if created_ts.tz is not None:
+                    created_ts = created_ts.tz_convert("UTC").tz_localize(None)
+                post = df[df.index > created_ts]
+            except Exception:
+                post = None
+        if post is None:
+            post = df.tail(2)
+
+        if direction == "LONG":
+            hit_bars = post[post["Low"] <= entry + eps] if not post.empty else post
+            if not hit_bars.empty:
+                touched_entry = True
+                first_hit_ts = pd.Timestamp(hit_bars.index[0])
+                after_hit = post[post.index >= first_hit_ts]
+                sl_touched = bool(sl is not None and float(after_hit["Low"].min()) <= sl + eps)
+            elif curr_price <= entry + eps:
+                touched_entry = True
+                first_hit_ts = pd.Timestamp(df.index[-1])
+                sl_touched = bool(sl is not None and curr_price <= sl + eps)
+        else:
+            hit_bars = post[post["High"] >= entry - eps] if not post.empty else post
+            if not hit_bars.empty:
+                touched_entry = True
+                first_hit_ts = pd.Timestamp(hit_bars.index[0])
+                after_hit = post[post.index >= first_hit_ts]
+                sl_touched = bool(sl is not None and float(after_hit["High"].max()) >= sl - eps)
+            elif curr_price >= entry - eps:
+                touched_entry = True
+                first_hit_ts = pd.Timestamp(df.index[-1])
+                sl_touched = bool(sl is not None and curr_price >= sl - eps)
+
+        if first_hit_ts is not None and first_hit_ts.tz is not None:
+            first_hit_ts = first_hit_ts.tz_convert("UTC").tz_localize(None)
+
+    if expired:
+        expires_ts = None
+        max_days = info.get("max_age_days")
+        if max_days is None:
+            tf = info.get("timeframe", "4H")
+            max_days = MAX_ZONE_AGE_DAYS_1D if tf == "1D" else MAX_ZONE_AGE_DAYS_4H
+        created_s = info.get("created_at")
+        if created_s:
+            try:
+                c_ts = pd.Timestamp(str(created_s))
+                if c_ts.tz is not None:
+                    c_ts = c_ts.tz_convert("UTC").tz_localize(None)
+                expires_ts = c_ts + pd.Timedelta(days=int(max_days))
+            except Exception:
+                expires_ts = None
+        if touched_entry and first_hit_ts is not None and expires_ts is not None and first_hit_ts < expires_ts:
+            return {
+                "reason": "activated",
+                "detail": "sl_touched" if sl_touched else "entry_hit",
+                "sl_touched": sl_touched,
+            }
+        return {"reason": "expired", "detail": "expired", "sl_touched": False}
+
+    if touched_entry:
+        return {
+            "reason": "activated",
+            "detail": "sl_touched" if sl_touched else "entry_hit",
+            "sl_touched": sl_touched,
+        }
+
+    curr_d1_bias = market_ctx.get("d1_bias") if market_ctx else None
+    if curr_d1_bias and direction and curr_d1_bias != direction:
+        return {"reason": "invalidated", "detail": "trend_flip", "sl_touched": False}
+
+    return {"reason": "invalidated", "detail": "no_longer_valid", "sl_touched": False}
 
 
 def sync_limits_and_alerts(
@@ -2458,7 +2648,7 @@ def _sync_limits_and_alerts_impl(
     cfg = load_alerts_config()
     has_channel = bool(cfg.get("discord_webhook") or (cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id")))
     can_send = bool(send_notifications and has_channel and (ignore_enabled_flag or cfg.get("enabled")))
-    limits, fetched_keys, all_valid_ids, expected_keys = _compute_active_limits_with_meta(refresh=refresh)
+    limits, fetched_keys, all_valid_ids, expected_keys, market_context = _compute_active_limits_with_meta(refresh=refresh)
     now_local = datetime.now()
     now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
     now_str = now_local.strftime("%Y-%m-%d %H:%M:%S")
@@ -2472,17 +2662,21 @@ def _sync_limits_and_alerts_impl(
             st["initialized"] = False
             st["known_zones"] = {}
             st["near_notified"] = []
+            st["activated_notified"] = []
             st["invalidated_notified"] = []
             st["expired_notified"] = []
 
         known = st.setdefault("known_zones", {})
         placed = st.setdefault("placed_zones", {})
         near_list = _dedup_ordered_ids(st.get("near_notified", []))
+        act_list = _dedup_ordered_ids(st.get("activated_notified", []))
         inv_list = _dedup_ordered_ids(st.get("invalidated_notified", []))
         exp_list = _dedup_ordered_ids(st.get("expired_notified", []))
         near_notified = set(near_list)
+        act_notified = set(act_list)
         inv_notified = set(inv_list)
         exp_notified = set(exp_list)
+        terminal_notified = act_notified | inv_notified | exp_notified
         was_initialized = bool(st.get("initialized", False))
         has_enough_data = len(fetched_keys) >= max(1, len(expected_keys) // 2)
 
@@ -2530,6 +2724,7 @@ def _sync_limits_and_alerts_impl(
                 "timeframe": lim.get("timeframe", "4H"),
                 "strategy_label": lim.get("strategy_label", ""),
                 "order_type": lim["order_type"],
+                "direction": lim.get("direction"),
                 "entry": lim["entry"],
                 "sl": lim["sl"],
                 "trailing_sl": lim.get("trailing_sl"),
@@ -2606,7 +2801,7 @@ def _sync_limits_and_alerts_impl(
             ):
                 pending_dispatches.append(("near", lim))
 
-        # 1. Zadané limity v MT5/TV, které už nejsou platné
+        # 1. Zadané limity v MT5/TV, které už nejsou čekající (aktivované / vypršelé / zneplatněné)
         stale_placed = []
         for zid, pinfo in placed.items():
             if zid in valid_ids:
@@ -2615,26 +2810,57 @@ def _sync_limits_and_alerts_impl(
             z_key = meta.get("key") or zid.split("|", 1)[0]
             z_tf = meta.get("timeframe") or ("1D" if "|1D|" in zid else "4H")
             fetched_token = f"{z_key}|{z_tf}"
-            expired = _is_zone_expired(meta, now_utc) if meta.get("mode") != "xau_donchian" else False
-            if (not expired) and (fetched_token not in fetched_keys):
+            mctx = market_context.get(fetched_token)
+            expired_now = (
+                _is_zone_expired(meta, now_utc, df=mctx["df"] if mctx else None)
+                if meta.get("mode") != "xau_donchian"
+                else False
+            )
+            if (zid not in terminal_notified) and (not expired_now) and (fetched_token not in fetched_keys):
                 continue
-            reason = "expired" if expired else "invalidated"
-            item_stale = {"zone_id": zid, "reason": reason, **meta}
+
+            cls = _classify_disappeared_zone(zid, meta, mctx, now_utc)
+            if zid in act_notified:
+                reason = "activated"
+                detail = cls["detail"] if cls["reason"] == "activated" else "entry_hit"
+                sl_touched = bool(cls["sl_touched"]) if cls["reason"] == "activated" else False
+            elif zid in exp_notified:
+                reason = "expired"
+                detail = "expired"
+                sl_touched = False
+            elif zid in inv_notified:
+                reason = "invalidated"
+                detail = cls["detail"] if cls["reason"] == "invalidated" else "no_longer_valid"
+                sl_touched = False
+            else:
+                reason = cls["reason"]
+                detail = cls["detail"]
+                sl_touched = bool(cls["sl_touched"])
+
+            item_stale = {
+                "zone_id": zid,
+                "reason": reason,
+                "detail": detail,
+                "sl_touched": sl_touched,
+                **meta,
+            }
             stale_placed.append(item_stale)
-            if was_initialized and can_send:
-                if expired and cfg.get("notify_expired", True) and zid not in exp_notified:
+            if was_initialized and can_send and (zid not in terminal_notified):
+                if reason == "activated" and cfg.get("notify_activated", True):
+                    pending_dispatches.append(("activated", item_stale))
+                elif reason == "expired" and cfg.get("notify_expired", True):
                     pending_dispatches.append(("expired", item_stale))
-                elif (not expired) and cfg.get("notify_invalidated") and zid not in inv_notified:
+                elif reason == "invalidated" and cfg.get("notify_invalidated", True):
                     pending_dispatches.append(("invalidated", item_stale))
 
-        # 2. Expirace i zneplatnění sledovaných zón pro 24/7 bota + průběžný úklid mrtvých zón
+        # 2. Aktivace, expirace i zneplatnění sledovaných zón pro 24/7 bota + průběžný úklid mrtvých zón
         for zid in list(known.keys()):
             if zid in valid_ids or zid in placed:
                 continue
             if "DONCHIAN_WAIT" in zid:
                 known.pop(zid, None)
                 continue
-            if zid in exp_notified or zid in inv_notified:
+            if zid in terminal_notified:
                 known.pop(zid, None)
                 continue
             if was_initialized and can_send:
@@ -2643,14 +2869,32 @@ def _sync_limits_and_alerts_impl(
                 z_tf = kinfo.get("timeframe") or ("1D" if "|1D|" in zid else "4H")
                 fetched_token = f"{z_key}|{z_tf}"
                 is_dc = kinfo.get("mode") == "xau_donchian"
-                if (not is_dc) and _is_zone_expired(kinfo, now_utc):
-                    if cfg.get("notify_expired", True):
-                        pending_dispatches.append(("expired", {"zone_id": zid, "reason": "expired", **kinfo}))
+                mctx = market_context.get(fetched_token)
+                expired_now = (not is_dc) and _is_zone_expired(kinfo, now_utc, df=mctx["df"] if mctx else None)
+                if (not expired_now) and (fetched_token not in fetched_keys):
+                    continue
+                cls = _classify_disappeared_zone(zid, kinfo, mctx, now_utc)
+                reason = cls["reason"]
+                item_event = {
+                    "zone_id": zid,
+                    "reason": reason,
+                    "detail": cls["detail"],
+                    "sl_touched": bool(cls["sl_touched"]),
+                    **kinfo,
+                }
+                if reason == "activated":
+                    if cfg.get("notify_activated", True):
+                        pending_dispatches.append(("activated", item_event))
                     else:
                         known.pop(zid, None)
-                elif fetched_token in fetched_keys:
+                elif reason == "expired":
+                    if cfg.get("notify_expired", True):
+                        pending_dispatches.append(("expired", item_event))
+                    else:
+                        known.pop(zid, None)
+                else:
                     if cfg.get("notify_invalidated", True):
-                        pending_dispatches.append(("invalidated", {"zone_id": zid, "reason": "invalidated", **kinfo}))
+                        pending_dispatches.append(("invalidated", item_event))
                     else:
                         known.pop(zid, None)
 
@@ -2665,6 +2909,7 @@ def _sync_limits_and_alerts_impl(
         if was_initialized or has_enough_data:
             st["initialized"] = True
         st["near_notified"] = near_list[-500:]
+        st["activated_notified"] = act_list[-500:]
         st["invalidated_notified"] = inv_list[-500:]
         st["expired_notified"] = exp_list[-500:]
         st["last_check"] = now_str
@@ -2696,23 +2941,53 @@ def _sync_limits_and_alerts_impl(
                 f"<i>{open_r:+.1f}R</i>"
             )
             col = 0x10B981
+        elif kind == "activated":
+            dec = int(item.get("decimals", 5) or 5)
+            e_txt = f"{float(item['entry']):.{dec}f}" if item.get("entry") is not None else "—"
+            sl_txt = f"{float(item['sl']):.{dec}f}" if item.get("sl") is not None else "—"
+            tp_val = item.get("tp")
+            tp_txt = f"{float(tp_val):.{dec}f}" if tp_val is not None else None
+            status_note = (
+                "Zone triggered (SL level also reached)"
+                if item.get("sl_touched")
+                else "Zone triggered — limit filled"
+            )
+            title = f"ACTIVATED: {item.get('key', '')} {item.get('order_type', '')}".strip()
+            plain = [
+                f"Entry: `{e_txt}`",
+                f"SL: `{sl_txt}`",
+            ]
+            tg_lines = [
+                f"<b>{esc(title)}</b>",
+                f"Entry: <code>{esc(e_txt)}</code>",
+                f"SL: <code>{esc(sl_txt)}</code>",
+            ]
+            if tp_txt is not None:
+                plain.append(f"TP (1:2R): `{tp_txt}`")
+                tg_lines.append(f"TP (1:2R): <code>{esc(tp_txt)}</code>")
+            plain.append(status_note)
+            tg_lines.append(esc(status_note))
+            tg_html = "\n".join(tg_lines)
+            col = 0x0EA5E9
         elif kind == "expired":
             dec = int(item.get("decimals", 5) or 5)
             e_txt = f"{float(item['entry']):.{dec}f}" if item.get("entry") is not None else "—"
             sl_txt = f"{float(item['sl']):.{dec}f}" if item.get("sl") is not None else "—"
-            title = f"{item.get('key', '')} {item.get('order_type', '')}".strip()
+            max_days = item.get("max_age_days")
+            age_txt = f"Too old ({int(max_days)}d)" if max_days else "Too old"
+            title = f"EXPIRED: {item.get('key', '')} {item.get('order_type', '')}".strip()
             plain = [
                 f"Entry: `{e_txt}`",
                 f"SL: `{sl_txt}`",
                 "Delete Limit",
-                "Too old",
+                age_txt,
             ]
             tg_html = (
                 f"<b>{esc(title)}</b>\n"
                 f"Entry: <code>{esc(e_txt)}</code>\n"
                 f"SL: <code>{esc(sl_txt)}</code>\n"
                 f"Delete Limit\n"
-                f"Too old"
+                f"{esc(age_txt)}"
             )
             col = 0xEF4444
         else:
@@ -2725,19 +3000,24 @@ def _sync_limits_and_alerts_impl(
                 plain = ["STOP HIT"]
                 tg_html = f"<b>{esc(title)}</b>\nSTOP HIT"
             else:
-                title = f"{item.get('key', '')} {item.get('order_type', '')}".strip()
+                reason_txt = (
+                    "1D EMA200 trend flipped"
+                    if item.get("detail") == "trend_flip"
+                    else "No longer tradable"
+                )
+                title = f"INVALIDATED: {item.get('key', '')} {item.get('order_type', '')}".strip()
                 plain = [
                     f"Entry: `{e_txt}`",
                     f"SL: `{sl_txt}`",
                     "Delete Limit",
-                    "No longer tradable",
+                    reason_txt,
                 ]
                 tg_html = (
                     f"<b>{esc(title)}</b>\n"
                     f"Entry: <code>{esc(e_txt)}</code>\n"
                     f"SL: <code>{esc(sl_txt)}</code>\n"
                     f"Delete Limit\n"
-                    f"No longer tradable"
+                    f"{esc(reason_txt)}"
                 )
             col = 0xF59E0B
 
@@ -2766,6 +3046,10 @@ def _sync_limits_and_alerts_impl(
                     known[zid]["last_notified_trailing_sl"] = float(item["trailing_sl"])
             elif kind == "near":
                 st["near_notified"] = _append_notified_id(st.get("near_notified", []), zid)
+            elif kind == "activated":
+                st["activated_notified"] = _append_notified_id(st.get("activated_notified", []), zid)
+                if zid not in placed:
+                    known.pop(zid, None)
             elif kind == "expired":
                 st["expired_notified"] = _append_notified_id(st.get("expired_notified", []), zid)
                 if zid not in placed:
@@ -2870,6 +3154,7 @@ class AlertsConfigRequest(BaseModel):
     notify_new_zone: bool = True
     notify_near_zone: bool = False
     near_atr_threshold: float = 0.8
+    notify_activated: bool = True
     notify_invalidated: bool = True
     notify_expired: bool = True
     discord_webhook: str = ""

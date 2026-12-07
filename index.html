@@ -154,10 +154,10 @@
         </div>
       </div>
 
-      <!-- Varování na dříve zadané limity, které už neplatí -->
+      <!-- Varování / změny stavu u dříve zadaných limitů -->
       <div id="stalePlacedBox" class="hidden bg-amber-950/40 border border-amber-600/70 p-4 rounded-xl space-y-2">
         <div class="flex flex-wrap justify-between items-center gap-2">
-          <div class="text-sm font-semibold text-amber-200">⚠️ Zkontroluj v MT5 / TradingView – tyto dříve zadané zóny už nejsou aktivní (vyplnily se, mitigovaly, nebo se otočil 1D trend):</div>
+          <div class="text-sm font-semibold text-amber-200">📋 Změny u dříve zadaných limitů (MT5 / TradingView) – aktivované zóny běží jako obchod, vypršelé/neplatné zruš:</div>
         </div>
         <div id="stalePlacedList" class="space-y-1.5 text-xs"></div>
       </div>
@@ -241,13 +241,18 @@
           </label>
 
           <label class="inline-flex items-center gap-1.5 cursor-pointer text-slate-300">
+            <input id="cfgNotifyAct" type="checkbox" checked class="accent-sky-400" />
+            <span>🎯 Zóna aktivována (limit vyplněn)</span>
+          </label>
+
+          <label class="inline-flex items-center gap-1.5 cursor-pointer text-slate-300">
             <input id="cfgNotifyExp" type="checkbox" checked class="accent-rose-500" />
             <span>⏰ Limit vypršel (50/180 d.)</span>
           </label>
 
           <label class="inline-flex items-center gap-1.5 cursor-pointer text-slate-300">
             <input id="cfgNotifyInv" type="checkbox" checked class="accent-rose-400" />
-            <span>⚠️ Zóna neplatí / Trailing výstup</span>
+            <span>❌ Zóna neplatí / Trailing výstup</span>
           </label>
         </div>
 
@@ -1347,7 +1352,7 @@
         badge.classList.add("hidden");
       }
 
-      // Box pro dříve zadané limity, které už neplatí
+      // Box pro dříve zadané limity, které se aktivovaly nebo už neplatí
       const staleBox = document.getElementById("stalePlacedBox");
       const staleList = document.getElementById("stalePlacedList");
       if (stale.length) {
@@ -1356,19 +1361,32 @@
           const dec = s.decimals ?? 5;
           const entryTxt = s.entry != null ? Number(s.entry).toFixed(dec) : "—";
           const slTxt = s.sl != null ? Number(s.sl).toFixed(dec) : "—";
+          const isAct = s.reason === "activated";
           const isExp = s.reason === "expired";
           const maxDaysExp = s.max_age_days || ((s.timeframe === "1D" || String(s.zone_id || "").includes("|1D|")) ? 180 : 50);
-          const reasonBadge = isExp
-            ? `<span class="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-500/60 text-rose-200 text-[10px] font-bold mr-1.5">⏰ VYPRŠELO (${maxDaysExp} dnů)</span>`
-            : `<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 text-[10px] font-semibold mr-1.5">⚠️ Neplatné / vyplněné</span>`;
+          let reasonBadge = "";
+          let borderCls = "border-amber-700/50";
+          let btnCls = "bg-amber-600/30 hover:bg-amber-600/50 text-amber-200";
+          if (isAct) {
+            const actTxt = s.sl_touched ? "🎯 AKTIVOVÁNO (SL zasažen)" : "🎯 AKTIVOVÁNO (limit vyplněn)";
+            reasonBadge = `<span class="px-1.5 py-0.5 rounded bg-sky-500/25 border border-sky-400/60 text-sky-200 text-[10px] font-bold mr-1.5">${actTxt}</span>`;
+            borderCls = "border-sky-600/60";
+            btnCls = "bg-sky-600/30 hover:bg-sky-600/50 text-sky-200";
+          } else if (isExp) {
+            reasonBadge = `<span class="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-500/60 text-rose-200 text-[10px] font-bold mr-1.5">⏰ VYPRŠELO (${maxDaysExp} dnů) – zrušit limit</span>`;
+            borderCls = "border-rose-600/60";
+          } else {
+            const invNote = s.detail === "trend_flip" ? " – změna 1D trendu" : "";
+            reasonBadge = `<span class="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-200 text-[10px] font-semibold mr-1.5">❌ NEPLATNÉ${invNote} – zrušit limit</span>`;
+          }
           return `
-            <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 px-3 py-2 rounded-lg border ${isExp ? 'border-rose-600/60' : 'border-amber-700/50'}">
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 px-3 py-2 rounded-lg border ${borderCls}">
               <div class="font-mono text-amber-100">
                 ${reasonBadge}<strong>${escapeHtml(s.key || "")}</strong> ${escapeHtml(s.order_type || "")} · Entry ${entryTxt} · SL ${slTxt}
                 <span class="text-slate-400 ml-2">(zadáno ${escapeHtml(s.placed_at || "")})</span>
               </div>
               <button onclick="dismissStaleLimit('${encodeURIComponent(s.zone_id)}')"
-                class="px-2.5 py-1 rounded bg-amber-600/30 hover:bg-amber-600/50 text-amber-200 font-semibold transition">
+                class="px-2.5 py-1 rounded ${btnCls} font-semibold transition">
                 Vyřešeno v MT5 ✓
               </button>
             </div>
@@ -1593,6 +1611,7 @@
         notify_new_zone: document.getElementById("cfgNotifyNew").checked,
         notify_near_zone: document.getElementById("cfgNotifyNear").checked,
         near_atr_threshold: 0.8,
+        notify_activated: document.getElementById("cfgNotifyAct").checked,
         notify_invalidated: document.getElementById("cfgNotifyInv").checked,
         notify_expired: document.getElementById("cfgNotifyExp").checked,
         discord_webhook: document.getElementById("cfgDiscordUrl").value.trim(),
@@ -1617,6 +1636,7 @@
         document.getElementById("cfgInterval").value = String(c.interval_minutes || 15);
         document.getElementById("cfgNotifyNew").checked = c.notify_new_zone !== false;
         document.getElementById("cfgNotifyNear").checked = Boolean(c.notify_near_zone);
+        document.getElementById("cfgNotifyAct").checked = c.notify_activated !== false;
         document.getElementById("cfgNotifyInv").checked = c.notify_invalidated !== false;
         document.getElementById("cfgNotifyExp").checked = c.notify_expired !== false;
         document.getElementById("cfgDiscordUrl").value = c.discord_webhook || "";

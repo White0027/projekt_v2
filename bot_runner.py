@@ -57,6 +57,7 @@ def run_once() -> int:
             "notify_new_zone": _env_bool("NOTIFY_NEW_ZONE", True),
             "notify_near_zone": _env_bool("NOTIFY_NEAR_ZONE", False),
             "near_atr_threshold": float(os.getenv("NEAR_ATR_THRESHOLD", "0.8")),
+            "notify_activated": _env_bool("NOTIFY_ACTIVATED", True),
             "notify_invalidated": _env_bool("NOTIFY_INVALIDATED", True),
             "notify_expired": _env_bool("NOTIFY_EXPIRED", True),
             "discord_webhook": discord_webhook,
