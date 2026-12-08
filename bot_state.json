@@ -13,11 +13,11 @@
       "strategy_label": "4H Donchian 30/15",
       "order_type": "ČEKÁ SHORT (30b Close)",
       "entry": 3570.62,
-      "sl": 3649.98,
+      "sl": 3647.58,
       "trailing_sl": 3822.95,
       "tp": null,
       "decimals": 2,
-      "created_at": "2026-12-08 14:00",
+      "created_at": "2026-12-08 18:00",
       "expires_at": null,
       "max_age_days": null,
       "direction": "SHORT"
@@ -342,26 +342,6 @@
       "max_age_days": 180,
       "direction": "LONG"
     },
-    "CADJPY|1D|SUPPLY|2026-09-03|114.633": {
-      "first_seen": "2026-12-07 22:01:37",
-      "acked": false,
-      "new_alert_sent": true,
-      "last_notified_trailing_sl": null,
-      "key": "CADJPY",
-      "mode": "fx_1d_sd",
-      "timeframe": "1D",
-      "strategy_label": "1D S&D",
-      "order_type": "SELL LIMIT",
-      "direction": "SHORT",
-      "entry": 114.633,
-      "sl": 115.384,
-      "trailing_sl": null,
-      "tp": 113.131,
-      "decimals": 3,
-      "created_at": "2026-09-03",
-      "expires_at": "2027-03-02",
-      "max_age_days": 180
-    },
     "EURCHF|4H_FB|DEMAND|2026-12-01 10:00|0.91651": {
       "first_seen": "2026-12-07 22:01:37",
       "acked": false,
@@ -392,23 +372,33 @@
   "invalidated_notified": [
     "GBPUSD|4H_FB|SUPPLY|2026-12-03 02:00|1.29987",
     "EURCAD|4H_FB|SUPPLY|2026-12-04 10:00|1.54192",
-    "EURCHF|1D|SUPPLY|2026-10-01|0.94548"
+    "EURCHF|1D|SUPPLY|2026-10-01|0.94548",
+    "CADJPY|1D|SUPPLY|2026-09-03|114.633"
   ],
   "expired_notified": [],
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "08.12.2026 22:46",
+    "updated_at": "08.12.2026 23:01",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-08 21:46:35",
-  "last_alert": "2026-12-07 22:01:37",
+  "last_check": "2026-12-08 22:01:51",
+  "last_alert": "2026-12-08 22:01:51",
   "last_error": null,
   "history": [
+    {
+      "ts": "2026-12-08 22:01:51",
+      "type": "invalidated",
+      "title": "INVALIDATED: CADJPY SELL LIMIT",
+      "channels": [
+        "Discord",
+        "Telegram"
+      ]
+    },
     {
       "ts": "2026-12-07 22:01:37",
       "type": "new",
