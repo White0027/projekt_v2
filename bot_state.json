@@ -13,11 +13,11 @@
       "strategy_label": "4H Donchian 30/15",
       "order_type": "ČEKÁ SHORT (30b Close)",
       "entry": 3570.62,
-      "sl": 3655.63,
+      "sl": 3652.22,
       "trailing_sl": 3822.95,
       "tp": null,
       "decimals": 2,
-      "created_at": "2026-12-08 02:00",
+      "created_at": "2026-12-08 06:00",
       "expires_at": null,
       "max_age_days": null,
       "direction": "SHORT"
@@ -398,14 +398,14 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "08.12.2026 10:46",
+    "updated_at": "08.12.2026 11:01",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-08 09:46:42",
+  "last_check": "2026-12-08 10:01:46",
   "last_alert": "2026-12-07 22:01:37",
   "last_error": null,
   "history": [
