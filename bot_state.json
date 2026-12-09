@@ -13,11 +13,11 @@
       "strategy_label": "4H Donchian 30/15",
       "order_type": "ČEKÁ SHORT (30b Close)",
       "entry": 3630.49,
-      "sl": 3704.93,
-      "trailing_sl": 3816.69,
+      "sl": 3719.1,
+      "trailing_sl": 3854.09,
       "tp": null,
       "decimals": 2,
-      "created_at": "2026-12-09 14:00",
+      "created_at": "2026-12-09 18:00",
       "expires_at": null,
       "max_age_days": null,
       "direction": "SHORT"
@@ -361,6 +361,26 @@
       "created_at": "2026-12-01 10:00",
       "expires_at": "2027-01-20",
       "max_age_days": 50
+    },
+    "CADJPY|1D|SUPPLY|2026-09-03|114.633": {
+      "first_seen": "2026-12-09 22:01:43",
+      "acked": false,
+      "new_alert_sent": true,
+      "last_notified_trailing_sl": null,
+      "key": "CADJPY",
+      "mode": "fx_1d_sd",
+      "timeframe": "1D",
+      "strategy_label": "1D S&D",
+      "order_type": "SELL LIMIT",
+      "direction": "SHORT",
+      "entry": 114.633,
+      "sl": 115.384,
+      "trailing_sl": null,
+      "tp": 113.131,
+      "decimals": 3,
+      "created_at": "2026-09-03",
+      "expires_at": "2027-03-02",
+      "max_age_days": 180
     }
   },
   "placed_zones": {},
@@ -379,17 +399,26 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "09.12.2026 22:46",
+    "updated_at": "09.12.2026 23:01",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-09 21:46:51",
-  "last_alert": "2026-12-08 22:01:51",
+  "last_check": "2026-12-09 22:01:43",
+  "last_alert": "2026-12-09 22:01:43",
   "last_error": null,
   "history": [
+    {
+      "ts": "2026-12-09 22:01:43",
+      "type": "new",
+      "title": "🆕 CADJPY SELL",
+      "channels": [
+        "Discord",
+        "Telegram"
+      ]
+    },
     {
       "ts": "2026-12-08 22:01:51",
       "type": "invalidated",
