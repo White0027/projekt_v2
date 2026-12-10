@@ -426,7 +426,8 @@
   "placed_zones": {},
   "near_notified": [
     "EURCAD|4H_FB|SUPPLY|2026-12-04 10:00|1.54192",
-    "USDJPY|1D|DEMAND|2026-12-01|159.618"
+    "USDJPY|1D|DEMAND|2026-12-01|159.618",
+    "EURCHF|4H_FB|DEMAND|2026-12-10 06:00|0.93000"
   ],
   "activated_notified": [],
   "invalidated_notified": [
@@ -439,17 +440,26 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "10.12.2026 17:46",
+    "updated_at": "10.12.2026 18:01",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-10 16:46:38",
-  "last_alert": "2026-12-10 14:01:46",
+  "last_check": "2026-12-10 17:01:47",
+  "last_alert": "2026-12-10 17:01:47",
   "last_error": null,
   "history": [
+    {
+      "ts": "2026-12-10 17:01:47",
+      "type": "near",
+      "title": "🔥 NEAR LIMIT: EURCHF BUY ⭐",
+      "channels": [
+        "Discord",
+        "Telegram"
+      ]
+    },
     {
       "ts": "2026-12-10 14:01:46",
       "type": "new",
