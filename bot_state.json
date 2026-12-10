@@ -382,26 +382,6 @@
       "expires_at": "2027-03-02",
       "max_age_days": 180
     },
-    "EURCHF|4H_FB|DEMAND|2026-12-10 06:00|0.93000": {
-      "first_seen": "2026-12-10 14:01:46",
-      "acked": false,
-      "new_alert_sent": true,
-      "last_notified_trailing_sl": null,
-      "key": "EURCHF",
-      "mode": "fx_4h_fb",
-      "timeframe": "4H",
-      "strategy_label": "4H FVG+BOS",
-      "order_type": "BUY LIMIT",
-      "direction": "LONG",
-      "entry": 0.93,
-      "sl": 0.92642,
-      "trailing_sl": null,
-      "tp": 0.93716,
-      "decimals": 5,
-      "created_at": "2026-12-10 06:00",
-      "expires_at": "2027-01-29",
-      "max_age_days": 50
-    },
     "GBPCHF|4H_FB|DEMAND|2026-12-10 06:00|1.11239": {
       "first_seen": "2026-12-10 14:01:46",
       "acked": false,
@@ -592,7 +572,9 @@
     "EURUSD|1D|SUPPLY|2026-12-10|1.08171",
     "GBPUSD|1D|SUPPLY|2026-12-10|1.29699"
   ],
-  "activated_notified": [],
+  "activated_notified": [
+    "EURCHF|4H_FB|DEMAND|2026-12-10 06:00|0.93000"
+  ],
   "invalidated_notified": [
     "GBPUSD|4H_FB|SUPPLY|2026-12-03 02:00|1.29987",
     "EURCAD|4H_FB|SUPPLY|2026-12-04 10:00|1.54192",
@@ -603,17 +585,26 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "10.12.2026 23:46",
+    "updated_at": "11.12.2026 00:01",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-10 22:46:38",
-  "last_alert": "2026-12-10 22:01:39",
+  "last_check": "2026-12-10 23:01:35",
+  "last_alert": "2026-12-10 23:01:35",
   "last_error": null,
   "history": [
+    {
+      "ts": "2026-12-10 23:01:35",
+      "type": "activated",
+      "title": "ACTIVATED: EURCHF BUY LIMIT",
+      "channels": [
+        "Discord",
+        "Telegram"
+      ]
+    },
     {
       "ts": "2026-12-10 22:01:39",
       "type": "new",
@@ -780,15 +771,6 @@
       "ts": "2026-12-07 22:01:37",
       "type": "invalidated",
       "title": "INVALIDATED: EURCHF SELL LIMIT",
-      "channels": [
-        "Discord",
-        "Telegram"
-      ]
-    },
-    {
-      "ts": "2026-12-07 15:01:42",
-      "type": "near",
-      "title": "🔥 NEAR LIMIT: USDJPY BUY",
       "channels": [
         "Discord",
         "Telegram"
