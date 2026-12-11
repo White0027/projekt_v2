@@ -402,26 +402,6 @@
       "expires_at": "2027-01-29",
       "max_age_days": 50
     },
-    "NZDUSD|1D|SUPPLY|2026-12-10|0.53776": {
-      "first_seen": "2026-12-10 22:01:39",
-      "acked": false,
-      "new_alert_sent": true,
-      "last_notified_trailing_sl": null,
-      "key": "NZDUSD",
-      "mode": "fx_1d_sd",
-      "timeframe": "1D",
-      "strategy_label": "1D S&D",
-      "order_type": "SELL LIMIT",
-      "direction": "SHORT",
-      "entry": 0.53776,
-      "sl": 0.54475,
-      "trailing_sl": null,
-      "tp": 0.52378,
-      "decimals": 5,
-      "created_at": "2026-12-10",
-      "expires_at": "2027-06-08",
-      "max_age_days": 180
-    },
     "EURUSD|1D|SUPPLY|2026-12-10|1.08171": {
       "first_seen": "2026-12-10 22:01:39",
       "acked": false,
@@ -570,10 +550,13 @@
     "EURCHF|4H_FB|DEMAND|2026-12-10 06:00|0.93000",
     "NZDUSD|1D|SUPPLY|2026-12-10|0.53776",
     "EURUSD|1D|SUPPLY|2026-12-10|1.08171",
-    "GBPUSD|1D|SUPPLY|2026-12-10|1.29699"
+    "GBPUSD|1D|SUPPLY|2026-12-10|1.29699",
+    "GBPCHF|4H_FB|DEMAND|2026-12-10 06:00|1.11239",
+    "USDCHF|1D|DEMAND|2026-12-10|0.85592"
   ],
   "activated_notified": [
-    "EURCHF|4H_FB|DEMAND|2026-12-10 06:00|0.93000"
+    "EURCHF|4H_FB|DEMAND|2026-12-10 06:00|0.93000",
+    "NZDUSD|1D|SUPPLY|2026-12-10|0.53776"
   ],
   "invalidated_notified": [
     "GBPUSD|4H_FB|SUPPLY|2026-12-03 02:00|1.29987",
@@ -585,17 +568,44 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "11.12.2026 08:46",
+    "updated_at": "11.12.2026 09:02",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-11 07:46:37",
-  "last_alert": "2026-12-10 23:01:35",
+  "last_check": "2026-12-11 08:02:02",
+  "last_alert": "2026-12-11 08:02:02",
   "last_error": null,
   "history": [
+    {
+      "ts": "2026-12-11 08:02:02",
+      "type": "near",
+      "title": "🔥 NEAR LIMIT: GBPCHF BUY ⭐",
+      "channels": [
+        "Discord",
+        "Telegram"
+      ]
+    },
+    {
+      "ts": "2026-12-11 08:02:02",
+      "type": "near",
+      "title": "🔥 NEAR LIMIT: USDCHF BUY",
+      "channels": [
+        "Discord",
+        "Telegram"
+      ]
+    },
+    {
+      "ts": "2026-12-11 08:02:02",
+      "type": "activated",
+      "title": "ACTIVATED: NZDUSD SELL LIMIT",
+      "channels": [
+        "Discord",
+        "Telegram"
+      ]
+    },
     {
       "ts": "2026-12-10 23:01:35",
       "type": "activated",
@@ -744,33 +754,6 @@
       "ts": "2026-12-08 22:01:51",
       "type": "invalidated",
       "title": "INVALIDATED: CADJPY SELL LIMIT",
-      "channels": [
-        "Discord",
-        "Telegram"
-      ]
-    },
-    {
-      "ts": "2026-12-07 22:01:37",
-      "type": "new",
-      "title": "🆕 CADJPY SELL",
-      "channels": [
-        "Discord",
-        "Telegram"
-      ]
-    },
-    {
-      "ts": "2026-12-07 22:01:37",
-      "type": "new",
-      "title": "🆕 EURCHF BUY ⭐",
-      "channels": [
-        "Discord",
-        "Telegram"
-      ]
-    },
-    {
-      "ts": "2026-12-07 22:01:37",
-      "type": "invalidated",
-      "title": "INVALIDATED: EURCHF SELL LIMIT",
       "channels": [
         "Discord",
         "Telegram"
