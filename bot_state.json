@@ -13,11 +13,11 @@
       "strategy_label": "4H Donchian 30/15",
       "order_type": "ČEKÁ SHORT (30b Close)",
       "entry": 3641.2,
-      "sl": 3729.08,
+      "sl": 3724.82,
       "trailing_sl": 3831.35,
       "tp": null,
       "decimals": 2,
-      "created_at": "2026-12-14 14:00",
+      "created_at": "2026-12-14 18:00",
       "expires_at": null,
       "max_age_days": null,
       "direction": "SHORT"
@@ -441,6 +441,26 @@
       "created_at": "2026-12-10 14:00",
       "expires_at": "2027-01-29",
       "max_age_days": 50
+    },
+    "GBPJPY|4H_FB|SUPPLY|2026-12-14 14:00|208.223": {
+      "first_seen": "2026-12-14 22:01:44",
+      "acked": false,
+      "new_alert_sent": true,
+      "last_notified_trailing_sl": null,
+      "key": "GBPJPY",
+      "mode": "fx_4h_fb",
+      "timeframe": "4H",
+      "strategy_label": "4H FVG+BOS",
+      "order_type": "SELL LIMIT",
+      "direction": "SHORT",
+      "entry": 208.223,
+      "sl": 208.841,
+      "trailing_sl": null,
+      "tp": 206.987,
+      "decimals": 3,
+      "created_at": "2026-12-14 14:00",
+      "expires_at": "2027-02-02",
+      "max_age_days": 50
     }
   },
   "placed_zones": {},
@@ -455,7 +475,8 @@
     "USDCHF|1D|DEMAND|2026-12-10|0.85592",
     "NZDUSD|4H_FB|SUPPLY|2026-12-10 14:00|0.54005",
     "USDCAD|1D|DEMAND|2026-12-10|1.42915",
-    "AUDUSD|1D|SUPPLY|2026-12-10|0.65768"
+    "AUDUSD|1D|SUPPLY|2026-12-10|0.65768",
+    "GBPJPY|4H_FB|SUPPLY|2026-12-14 14:00|208.223"
   ],
   "activated_notified": [
     "EURCHF|4H_FB|DEMAND|2026-12-10 06:00|0.93000",
@@ -476,17 +497,35 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "14.12.2026 22:46",
+    "updated_at": "14.12.2026 23:01",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-14 21:46:39",
-  "last_alert": "2026-12-11 11:01:46",
+  "last_check": "2026-12-14 22:01:44",
+  "last_alert": "2026-12-14 22:01:44",
   "last_error": null,
   "history": [
+    {
+      "ts": "2026-12-14 22:01:44",
+      "type": "new",
+      "title": "🆕 GBPJPY SELL ⭐",
+      "channels": [
+        "Discord",
+        "Telegram"
+      ]
+    },
+    {
+      "ts": "2026-12-14 22:01:44",
+      "type": "near",
+      "title": "🔥 NEAR LIMIT: GBPJPY SELL ⭐",
+      "channels": [
+        "Discord",
+        "Telegram"
+      ]
+    },
     {
       "ts": "2026-12-11 11:01:46",
       "type": "activated",
@@ -644,24 +683,6 @@
       "ts": "2026-12-10 22:01:39",
       "type": "near",
       "title": "🔥 NEAR LIMIT: GBPUSD SELL ⭐",
-      "channels": [
-        "Discord",
-        "Telegram"
-      ]
-    },
-    {
-      "ts": "2026-12-10 22:01:39",
-      "type": "new",
-      "title": "🆕 AUDUSD SELL",
-      "channels": [
-        "Discord",
-        "Telegram"
-      ]
-    },
-    {
-      "ts": "2026-12-10 22:01:39",
-      "type": "new",
-      "title": "🆕 USDCHF BUY",
       "channels": [
         "Discord",
         "Telegram"
