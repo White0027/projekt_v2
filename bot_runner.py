@@ -5,6 +5,7 @@ ale tajné klíče čte bezpečně z proměnných prostředí (GitHub Secrets)
 a svůj stav ukládá odděleně do bot_state.json.
 """
 
+import copy
 import html
 import json
 import os
@@ -25,6 +26,29 @@ def _env_bool(name: str, default: bool) -> bool:
     return val.strip().lower() in {"1", "true", "yes", "on", "ano"}
 
 
+def _meaningful_state_fingerprint(raw_state: dict | None) -> str | None:
+    """Otisk stavu bez volatilních 5m časových razítek a plovoucího R, aby 5m cron nespamoval prázdné git commity."""
+    if not isinstance(raw_state, dict):
+        return None
+    st = copy.deepcopy(raw_state)
+    st.pop("last_check", None)
+    pin = st.get("pinned_dashboard")
+    if isinstance(pin, dict):
+        pin.pop("updated_at", None)
+    act = st.get("active_trades")
+    if isinstance(act, dict):
+        for tr in act.values():
+            if isinstance(tr, dict):
+                tr.pop("open_r", None)
+                tr.pop("price", None)
+    kn = st.get("known_zones")
+    if isinstance(kn, dict):
+        for zid, kinfo in kn.items():
+            if "DONCHIAN_WAIT" in str(zid) and isinstance(kinfo, dict):
+                kinfo.pop("sl", None)
+    return json.dumps(st, sort_keys=True, ensure_ascii=False)
+
+
 def run_once() -> int:
     discord_webhook = os.getenv("DISCORD_WEBHOOK", "").strip()
     tg_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
@@ -42,9 +66,13 @@ def run_once() -> int:
 
     state_path = BASE_DIR / os.getenv("BOT_STATE_FILE", "bot_state.json")
     was_initialized = False
+    orig_bytes: bytes | None = None
+    orig_fp: str | None = None
     if state_path.exists():
         try:
-            st_raw = json.loads(state_path.read_text(encoding="utf-8"))
+            orig_bytes = state_path.read_bytes()
+            st_raw = json.loads(orig_bytes.decode("utf-8"))
+            orig_fp = _meaningful_state_fingerprint(st_raw)
             was_initialized = bool(st_raw.get("initialized", False)) and (st_raw.get("strategy_version") == main.STRATEGY_VERSION)
         except Exception:
             was_initialized = False
@@ -57,6 +85,7 @@ def run_once() -> int:
             "notify_new_zone": _env_bool("NOTIFY_NEW_ZONE", True),
             "notify_near_zone": _env_bool("NOTIFY_NEAR_ZONE", False),
             "near_atr_threshold": float(os.getenv("NEAR_ATR_THRESHOLD", "0.8")),
+            "max_alert_atr": float(os.getenv("MAX_ALERT_ATR", str(main.MAX_ALERT_ATR_DISTANCE))),
             "notify_activated": _env_bool("NOTIFY_ACTIVATED", True),
             "notify_invalidated": _env_bool("NOTIFY_INVALIDATED", True),
             "notify_expired": _env_bool("NOTIFY_EXPIRED", True),
@@ -84,12 +113,19 @@ def run_once() -> int:
             return 1
 
         limits = res.get("limits", [])
+        active_trades = res.get("active_trades", [])
         c_4h = sum(1 for x in limits if x.get("timeframe") == "4H")
         c_1d = sum(1 for x in limits if x.get("timeframe") == "1D")
         print(
             f"Kontrola P4 ({main.STRATEGY_VERSION}) dokončena ({fetched_count}/{expected_count} zdrojů): "
-            f"celkem {len(limits)} aktivních setupů ({c_4h}× 4H, {c_1d}× 1D)."
+            f"aktivní obchody {len(active_trades)}/{main.MAX_CONCURRENT_POSITIONS} · "
+            f"celkem {len(limits)} čekajících setupů ({c_4h}× 4H, {c_1d}× 1D)."
         )
+        for tr in active_trades:
+            print(
+                f"  * ACTIVE {tr['key']:10s} [{tr.get('direction', ''):5s}] | "
+                f"Entry {tr['entry']} | SL {tr['sl']} | TP {tr.get('tp', 'Trail')} | {tr.get('open_r', 0.0):+.2f}R"
+            )
         for lim in limits[:8]:
             slbl = lim.get("strategy_label", lim.get("timeframe", ""))
             ap = " [A+]" if lim.get("a_plus") else ""
@@ -106,8 +142,12 @@ def run_once() -> int:
         # Při prvním spuštění nové strategie bez připnutého přehledu poslat krátké potvrzení
         if (not was_initialized) and (not pin_dashboard) and has_channel and (not dry_run):
             title = "Market Bot Online"
-            plain = [f"Tracking `{len(limits)}` active setups."]
-            tg_html = f"<b>Market Bot Online</b>\nTracking <code>{len(limits)}</code> active setups."
+            plain = [f"Active: `{len(active_trades)}/{main.MAX_CONCURRENT_POSITIONS}`", f"Pending: `{len(limits)}`"]
+            tg_html = (
+                f"<b>Market Bot Online</b>\n"
+                f"Active: <code>{len(active_trades)}/{main.MAX_CONCURRENT_POSITIONS}</code>\n"
+                f"Pending: <code>{len(limits)}</code>"
+            )
             init_res = main.dispatch_alert(cfg, "init", title, plain, tg_html, color=0x10B981)
             print("Úvodní potvrzení odesláno:", init_res.get("channels"), "Chyby:", init_res.get("errors"))
             if (not init_res.get("channels")) or init_res.get("errors"):
@@ -121,10 +161,19 @@ def run_once() -> int:
 
         # Vytvořit nebo tiše aktualizovat připnutý přehled (Telegram pin + edit / Discord PATCH)
         if pin_dashboard and has_channel and (not dry_run):
-            pin_res = main.sync_pinned_dashboard(cfg, limits)
+            pin_res = main.sync_pinned_dashboard(cfg, limits, active_trades=active_trades)
             print("Připnutý přehled (Pinned Dashboard):", pin_res.get("actions"), "Chyby:", pin_res.get("errors"))
             if (not pin_res.get("channels")) or pin_res.get("errors"):
                 had_error = True
+
+        # Pokud se nezměnil žádný stav zón/obchodů/alertů (jen 5m čas a plovoucí cena), nespamovat prázdný git commit
+        if (not had_error) and orig_bytes is not None and orig_fp is not None and state_path.exists():
+            try:
+                after_raw = json.loads(state_path.read_text(encoding="utf-8"))
+                if _meaningful_state_fingerprint(after_raw) == orig_fp:
+                    state_path.write_bytes(orig_bytes)
+            except Exception:
+                pass
 
         if had_error:
             return 1

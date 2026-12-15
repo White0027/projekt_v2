@@ -149,9 +149,17 @@
           <div id="limStatNear" class="text-2xl font-bold font-mono text-emerald-400 mt-1">–</div>
         </div>
         <div id="limStatPlacedCard" class="bg-slate-900 p-4 rounded-xl border border-sky-800/50">
-          <div id="limStatPlacedLabel" class="text-xs text-sky-300">✅ Aktivní / označené (max. 4)</div>
+          <div id="limStatPlacedLabel" class="text-xs text-sky-300">✅ Aktivní obchody (max. 4)</div>
           <div id="limStatPlaced" class="text-2xl font-bold font-mono text-sky-400 mt-1">–</div>
         </div>
+      </div>
+
+      <!-- Běžící aktivní obchody (automatický C1 tracker 0/4 .. 4/4) -->
+      <div id="activeTradesBox" class="hidden bg-sky-950/30 border border-sky-700/60 p-4 rounded-xl space-y-2">
+        <div class="flex flex-wrap justify-between items-center gap-2">
+          <div id="activeTradesTitle" class="text-sm font-semibold text-sky-200">📈 Běžící aktivní obchody (0/4):</div>
+        </div>
+        <div id="activeTradesList" class="space-y-1.5 text-xs"></div>
       </div>
 
       <!-- Varování / změny stavu u dříve zadaných limitů -->
@@ -1319,7 +1327,8 @@
       }
 
       const kpiBase = shown;
-      const placedAll = summary.placed_count ?? allLimits.filter(x => x.is_placed).length;
+      const activeTrades = limitsData.active_trades || [];
+      const placedAll = summary.active_trades_count ?? summary.placed_count ?? activeTrades.length;
       const maxPos = summary.max_positions ?? 4;
 
       document.getElementById("limStatTotal").textContent = `${summary.total ?? allLimits.length} (${summary.count_4h ?? 0}·4H / ${summary.count_1d ?? 0}·1D)`;
@@ -1333,13 +1342,46 @@
       if (placedAll >= maxPos) {
         placedCard.className = "bg-rose-950/35 p-4 rounded-xl border border-rose-500/80";
         placedLabel.className = "text-xs text-rose-300 font-semibold";
-        placedLabel.textContent = `🛑 Strop aktivních pozic (${placedAll}/${maxPos})!`;
+        placedLabel.textContent = `🛑 Strop aktivních obchodů (${placedAll}/${maxPos})!`;
         placedNum.className = "text-2xl font-bold font-mono text-rose-300 mt-1";
       } else {
         placedCard.className = "bg-slate-900 p-4 rounded-xl border border-sky-800/50";
         placedLabel.className = "text-xs text-sky-300";
-        placedLabel.textContent = `✅ Aktivní / označené (max. ${maxPos})`;
+        placedLabel.textContent = `✅ Aktivní obchody (max. ${maxPos})`;
         placedNum.className = "text-2xl font-bold font-mono text-sky-400 mt-1";
+      }
+
+      const activeBox = document.getElementById("activeTradesBox");
+      const activeTitle = document.getElementById("activeTradesTitle");
+      const activeListEl = document.getElementById("activeTradesList");
+      if (activeTrades.length) {
+        activeBox.classList.remove("hidden");
+        activeTitle.textContent = `📈 Běžící aktivní obchody (${activeTrades.length}/${maxPos}):`;
+        activeListEl.innerHTML = activeTrades.map(t => {
+          const dec = t.decimals ?? 5;
+          const eTxt = t.entry != null ? Number(t.entry).toFixed(dec) : "—";
+          const slVal = (t.mode === "xau_donchian" && t.trailing_sl != null) ? t.trailing_sl : t.sl;
+          const slTxt = slVal != null ? Number(slVal).toFixed(dec) : "—";
+          const tpTxt = t.tp != null ? Number(t.tp).toFixed(dec) : "15b Trail";
+          const rVal = Number(t.open_r || 0);
+          const rCls = rVal >= 0 ? "text-emerald-300" : "text-rose-300";
+          const sideTxt = t.mode === "xau_donchian" ? (t.direction || "") : (t.direction === "LONG" ? "BUY" : "SELL");
+          return `
+            <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 px-3 py-2 rounded-lg border border-sky-700/50">
+              <div class="font-mono text-slate-100">
+                <strong>${escapeHtml(t.key || "")}</strong> <span class="text-sky-300 font-bold">${escapeHtml(sideTxt)}</span>
+                <span class="${rCls} font-bold ml-1">(${rVal >= 0 ? "+" : ""}${rVal.toFixed(2)}R)</span>
+                · Entry ${eTxt} · SL ${slTxt} · TP ${tpTxt}
+              </div>
+              <button onclick="closeTrackedTrade('${encodeURIComponent(t.zone_id)}')"
+                class="px-2.5 py-1 rounded bg-slate-800 hover:bg-rose-600/40 text-slate-300 hover:text-rose-200 font-semibold transition">
+                Odebrat slot ×
+              </button>
+            </div>
+          `;
+        }).join("");
+      } else {
+        activeBox.classList.add("hidden");
       }
 
       // Badge v horní záložce
@@ -1595,6 +1637,16 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ zone_id: zoneId, placed: false }),
+      });
+      await loadLimits(false);
+    }
+
+    async function closeTrackedTrade(zoneIdEncoded) {
+      const zoneId = decodeURIComponent(zoneIdEncoded);
+      await fetch("/api/trades/close", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ zone_id: zoneId }),
       });
       await loadLimits(false);
     }
