@@ -38,10 +38,10 @@ jobs:
       - name: Check P4 (4H + 1D) setups and send Discord/Telegram alerts
         id: run_bot
         env:
-          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          # DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          NOTIFY_NEAR_ZONE: "true"
+          NOTIFY_NEAR_ZONE: "false"
         run: python bot_runner.py
 
       # Uloží bot_state.json i při částečné chybě doručení, aby se už odeslané alerty neposílaly znovu
