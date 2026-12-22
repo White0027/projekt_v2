@@ -403,26 +403,6 @@
       "expires_at": "2027-03-30",
       "max_age_days": 180
     },
-    "US100.CASH|4H_VOL|DEMAND|2026-12-18 14:00|27290.32": {
-      "first_seen": "2026-12-21 22:01:47",
-      "acked": false,
-      "new_alert_sent": true,
-      "last_notified_trailing_sl": null,
-      "key": "US100.CASH",
-      "mode": "us100_vol_sd",
-      "timeframe": "4H",
-      "strategy_label": "4H Vol 1.2× S&D",
-      "order_type": "BUY LIMIT",
-      "direction": "LONG",
-      "entry": 27290.32,
-      "sl": 27042.53,
-      "trailing_sl": null,
-      "tp": 27785.89,
-      "decimals": 2,
-      "created_at": "2026-12-18 14:00",
-      "expires_at": "2027-02-06",
-      "max_age_days": 50
-    },
     "XAUUSD|4H|DONCHIAN_ACTIVE|SHORT|2026-12-22 06:00": {
       "first_seen": "2026-12-22 10:01:47",
       "acked": true,
@@ -432,7 +412,7 @@
       "mode": "xau_donchian",
       "timeframe": "4H",
       "strategy_label": "4H Donchian 30/15",
-      "order_type": "AKTIVNÍ SHORT (+0.0R)",
+      "order_type": "AKTIVNÍ SHORT (-0.1R)",
       "direction": "SHORT",
       "entry": 3587.3,
       "sl": 3645.19,
@@ -442,6 +422,26 @@
       "created_at": "2026-12-22 10:00",
       "expires_at": null,
       "max_age_days": null
+    },
+    "US100.CASH|4H_VOL|DEMAND|2026-12-17 14:00|26740.14": {
+      "first_seen": "2026-12-22 17:46:48",
+      "acked": false,
+      "new_alert_sent": false,
+      "last_notified_trailing_sl": null,
+      "key": "US100.CASH",
+      "mode": "us100_vol_sd",
+      "timeframe": "4H",
+      "strategy_label": "4H Vol 1.2× S&D",
+      "order_type": "BUY LIMIT",
+      "direction": "LONG",
+      "entry": 26740.14,
+      "sl": 26119.9,
+      "trailing_sl": null,
+      "tp": 27980.62,
+      "decimals": 2,
+      "created_at": "2026-12-17 14:00",
+      "expires_at": "2027-02-05",
+      "max_age_days": 50
     }
   },
   "active_trades": {
@@ -459,7 +459,7 @@
       "trailing_sl": null,
       "tp": 1.05258,
       "open_r": 0.4,
-      "price": 1.06983,
+      "price": 1.06985,
       "decimals": 5,
       "opened_at": "2026-12-18 06:17:13",
       "opened_at_utc": "2026-12-18 06:17:13",
@@ -479,31 +479,50 @@
       "trailing_sl": 3645.19,
       "last_notified_trailing_sl": 3645.19,
       "tp": null,
-      "open_r": 0.02,
-      "price": 3586.36,
+      "open_r": -0.05,
+      "price": 3589.99,
       "decimals": 2,
       "opened_at": "2026-12-22 10:01:47",
       "opened_at_utc": "2026-12-22 10:01:47",
       "entry_hit_utc": "2026-12-22 06:00"
+    },
+    "US100.CASH|4H_VOL|DEMAND|2026-12-18 14:00|27290.32": {
+      "zone_id": "US100.CASH|4H_VOL|DEMAND|2026-12-18 14:00|27290.32",
+      "key": "US100.CASH",
+      "mode": "us100_vol_sd",
+      "timeframe": "4H",
+      "strategy_label": "4H Vol 1.2× S&D",
+      "direction": "LONG",
+      "order_type": "BUY LIMIT",
+      "entry": 27290.32,
+      "init_sl": 27042.53,
+      "sl": 27042.53,
+      "trailing_sl": null,
+      "tp": 27785.89,
+      "open_r": 0.29,
+      "price": 27362.01,
+      "decimals": 2,
+      "opened_at": "2026-12-22 17:46:48",
+      "opened_at_utc": "2026-12-22 17:46:48",
+      "entry_hit_utc": "2026-12-22 17:30:00"
     }
   },
   "notified_pending": [
-    "EURAUD|1D|DEMAND|2026-11-05|1.60574",
+    "CADJPY|1D|SUPPLY|2026-09-03|114.633",
+    "GBPJPY|1D|SUPPLY|2026-09-02|216.359",
+    "GBPJPY|4H_FB|SUPPLY|2026-12-14 14:00|208.223",
+    "GBPAUD|1D|DEMAND|2026-11-05|1.92456",
     "GBPCHF|1D|DEMAND|2026-07-06|1.07385",
+    "USDCAD|1D|DEMAND|2026-12-10|1.42915",
+    "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611",
+    "AUDCAD|1D|SUPPLY|2026-10-15|0.99225",
+    "USDJPY|1D|DEMAND|2026-12-01|159.618",
+    "EURGBP|1D|SUPPLY|2026-09-30|0.85705",
     "AUDJPY|1D|SUPPLY|2026-11-05|110.436",
     "EURJPY|1D|SUPPLY|2026-09-02|185.245",
-    "EURGBP|1D|SUPPLY|2026-09-30|0.85705",
-    "EURNZD|1D|DEMAND|2026-10-28|1.97240",
-    "US100.CASH|4H_VOL|DEMAND|2026-12-18 14:00|27290.32",
-    "CADJPY|1D|SUPPLY|2026-09-03|114.633",
-    "USDJPY|1D|DEMAND|2026-12-01|159.618",
-    "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611",
     "AUDUSD|1D|SUPPLY|2026-12-10|0.65768",
-    "GBPJPY|4H_FB|SUPPLY|2026-12-14 14:00|208.223",
-    "GBPJPY|1D|SUPPLY|2026-09-02|216.359",
-    "USDCAD|1D|DEMAND|2026-12-10|1.42915",
-    "GBPAUD|1D|DEMAND|2026-11-05|1.92456",
-    "AUDCAD|1D|SUPPLY|2026-10-15|0.99225"
+    "EURAUD|1D|DEMAND|2026-11-05|1.60574",
+    "EURNZD|1D|DEMAND|2026-10-28|1.97240"
   ],
   "ignored_trade_ids": [],
   "blocked_trade_ids": [],
@@ -533,7 +552,8 @@
     "NZDUSD|4H_FB|SUPPLY|2026-12-10 14:00|0.54005",
     "XAUUSD|4H|DONCHIAN_ACTIVE|SHORT|2026-12-16 14:00",
     "EURUSD|1D|SUPPLY|2026-12-16|1.07418",
-    "XAUUSD|4H|DONCHIAN_ACTIVE|SHORT|2026-12-22 06:00"
+    "XAUUSD|4H|DONCHIAN_ACTIVE|SHORT|2026-12-22 06:00",
+    "US100.CASH|4H_VOL|DEMAND|2026-12-18 14:00|27290.32"
   ],
   "invalidated_notified": [
     "GBPUSD|4H_FB|SUPPLY|2026-12-03 02:00|1.29987",
@@ -550,17 +570,25 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "22.12.2026 18:31",
+    "updated_at": "22.12.2026 18:46",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-22 17:31:44",
-  "last_alert": "2026-12-22 10:01:47",
+  "last_check": "2026-12-22 17:46:48",
+  "last_alert": "2026-12-22 17:46:48",
   "last_error": null,
   "history": [
+    {
+      "ts": "2026-12-22 17:46:48",
+      "type": "activated",
+      "title": "ACTIVATED: US100.CASH BUY",
+      "channels": [
+        "Telegram"
+      ]
+    },
     {
       "ts": "2026-12-22 10:01:47",
       "type": "new",
@@ -718,15 +746,6 @@
       "ts": "2026-12-11 09:01:48",
       "type": "activated",
       "title": "ACTIVATED: EURUSD SELL LIMIT",
-      "channels": [
-        "Discord",
-        "Telegram"
-      ]
-    },
-    {
-      "ts": "2026-12-11 08:02:02",
-      "type": "near",
-      "title": "🔥 NEAR LIMIT: GBPCHF BUY ⭐",
       "channels": [
         "Discord",
         "Telegram"
