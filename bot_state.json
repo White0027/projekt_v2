@@ -243,26 +243,6 @@
       "expires_at": "2027-01-01",
       "max_age_days": 50
     },
-    "EURAUD|1D|DEMAND|2026-11-05|1.60574": {
-      "first_seen": "2026-12-04 22:01:36",
-      "acked": true,
-      "new_alert_sent": true,
-      "last_notified_trailing_sl": null,
-      "key": "EURAUD",
-      "mode": "fx_1d_sd",
-      "timeframe": "1D",
-      "strategy_label": "1D S&D",
-      "order_type": "BUY LIMIT",
-      "direction": "LONG",
-      "entry": 1.60574,
-      "sl": 1.59694,
-      "trailing_sl": null,
-      "tp": 1.62334,
-      "decimals": 5,
-      "created_at": "2026-11-05",
-      "expires_at": "2027-05-04",
-      "max_age_days": 180
-    },
     "CADJPY|1D|SUPPLY|2026-09-03|114.633": {
       "first_seen": "2026-12-09 22:01:43",
       "acked": true,
@@ -392,7 +372,7 @@
       "mode": "xau_donchian",
       "timeframe": "4H",
       "strategy_label": "4H Donchian 30/15",
-      "order_type": "AKTIVNÍ SHORT (-0.6R)",
+      "order_type": "AKTIVNÍ SHORT (-0.7R)",
       "direction": "SHORT",
       "entry": 3587.3,
       "sl": 3645.19,
@@ -403,24 +383,24 @@
       "expires_at": null,
       "max_age_days": null
     },
-    "US100.CASH|4H_VOL|SUPPLY|2026-11-13 14:00|28196.62": {
-      "first_seen": "2026-12-22 22:02:00",
+    "US100.CASH|4H_VOL|DEMAND|2026-12-17 14:00|26740.14": {
+      "first_seen": "2026-12-23 22:01:58",
       "acked": false,
-      "new_alert_sent": true,
+      "new_alert_sent": false,
       "last_notified_trailing_sl": null,
       "key": "US100.CASH",
       "mode": "us100_vol_sd",
       "timeframe": "4H",
       "strategy_label": "4H Vol 1.2× S&D",
-      "order_type": "SELL LIMIT",
-      "direction": "SHORT",
-      "entry": 28196.62,
-      "sl": 28549.87,
+      "order_type": "BUY LIMIT",
+      "direction": "LONG",
+      "entry": 26740.14,
+      "sl": 26119.9,
       "trailing_sl": null,
-      "tp": 27490.11,
+      "tp": 27980.62,
       "decimals": 2,
-      "created_at": "2026-11-13 14:00",
-      "expires_at": "2027-01-02",
+      "created_at": "2026-12-17 14:00",
+      "expires_at": "2027-02-05",
       "max_age_days": 50
     }
   },
@@ -438,8 +418,8 @@
       "sl": 1.08498,
       "trailing_sl": null,
       "tp": 1.05258,
-      "open_r": 0.62,
-      "price": 1.0675,
+      "open_r": 0.61,
+      "price": 1.06755,
       "decimals": 5,
       "opened_at": "2026-12-18 06:17:13",
       "opened_at_utc": "2026-12-18 06:17:13",
@@ -459,8 +439,8 @@
       "trailing_sl": 3645.19,
       "last_notified_trailing_sl": 3645.19,
       "tp": null,
-      "open_r": -0.64,
-      "price": 3624.34,
+      "open_r": -0.65,
+      "price": 3624.86,
       "decimals": 2,
       "opened_at": "2026-12-22 10:01:47",
       "opened_at_utc": "2026-12-22 10:01:47",
@@ -468,21 +448,19 @@
     }
   },
   "notified_pending": [
-    "GBPCHF|1D|DEMAND|2026-07-06|1.07385",
-    "USDCAD|1D|DEMAND|2026-12-10|1.42915",
-    "EURGBP|1D|SUPPLY|2026-09-30|0.85705",
-    "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611",
-    "USDJPY|1D|DEMAND|2026-12-01|159.618",
-    "EURJPY|1D|SUPPLY|2026-09-02|185.245",
-    "EURAUD|1D|DEMAND|2026-11-05|1.60574",
-    "GBPAUD|1D|DEMAND|2026-11-05|1.92456",
-    "US100.CASH|4H_VOL|SUPPLY|2026-11-13 14:00|28196.62",
-    "AUDUSD|1D|SUPPLY|2026-12-10|0.65768",
     "AUDCAD|1D|SUPPLY|2026-10-15|0.99225",
-    "GBPJPY|1D|SUPPLY|2026-09-02|216.359",
-    "AUDJPY|1D|SUPPLY|2026-11-05|110.436",
+    "USDJPY|1D|DEMAND|2026-12-01|159.618",
+    "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611",
     "CADJPY|1D|SUPPLY|2026-09-03|114.633",
-    "GBPJPY|4H_FB|SUPPLY|2026-12-14 14:00|208.223"
+    "GBPJPY|4H_FB|SUPPLY|2026-12-14 14:00|208.223",
+    "GBPCHF|1D|DEMAND|2026-07-06|1.07385",
+    "AUDJPY|1D|SUPPLY|2026-11-05|110.436",
+    "USDCAD|1D|DEMAND|2026-12-10|1.42915",
+    "AUDUSD|1D|SUPPLY|2026-12-10|0.65768",
+    "EURGBP|1D|SUPPLY|2026-09-30|0.85705",
+    "GBPJPY|1D|SUPPLY|2026-09-02|216.359",
+    "EURJPY|1D|SUPPLY|2026-09-02|185.245",
+    "GBPAUD|1D|DEMAND|2026-11-05|1.92456"
   ],
   "ignored_trade_ids": [],
   "blocked_trade_ids": [],
@@ -524,7 +502,8 @@
     "EURCHF|4H_FB|DEMAND|2026-12-01 10:00|0.91651",
     "US100.CASH|4H_VOL|SUPPLY|2026-11-13 14:00|28196.62",
     "EURNZD|1D|DEMAND|2026-10-28|1.97240",
-    "US100.CASH|4H_VOL|DEMAND|2026-12-17 14:00|26740.14"
+    "US100.CASH|4H_VOL|DEMAND|2026-12-17 14:00|26740.14",
+    "EURAUD|1D|DEMAND|2026-11-05|1.60574"
   ],
   "expired_notified": [
     "NZDUSD|4H_FB|SUPPLY|2026-10-28 01:00|0.56751"
@@ -532,17 +511,25 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "23.12.2026 22:46",
+    "updated_at": "23.12.2026 23:01",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-23 21:46:42",
-  "last_alert": "2026-12-23 20:16:44",
+  "last_check": "2026-12-23 22:01:58",
+  "last_alert": "2026-12-23 22:01:58",
   "last_error": null,
   "history": [
+    {
+      "ts": "2026-12-23 22:01:58",
+      "type": "invalidated",
+      "title": "INVALIDATED: EURAUD BUY",
+      "channels": [
+        "Telegram"
+      ]
+    },
     {
       "ts": "2026-12-23 20:16:44",
       "type": "digest",
@@ -697,15 +684,6 @@
       "ts": "2026-12-11 09:01:48",
       "type": "near",
       "title": "🔥 NEAR LIMIT: NZDUSD SELL",
-      "channels": [
-        "Discord",
-        "Telegram"
-      ]
-    },
-    {
-      "ts": "2026-12-11 09:01:48",
-      "type": "near",
-      "title": "🔥 NEAR LIMIT: USDCAD BUY",
       "channels": [
         "Discord",
         "Telegram"
