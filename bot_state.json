@@ -392,7 +392,7 @@
       "mode": "xau_donchian",
       "timeframe": "4H",
       "strategy_label": "4H Donchian 30/15",
-      "order_type": "AKTIVNÍ SHORT (-0.4R)",
+      "order_type": "AKTIVNÍ SHORT (-0.5R)",
       "direction": "SHORT",
       "entry": 3587.3,
       "sl": 3645.19,
@@ -406,7 +406,7 @@
     "US100.CASH|4H_VOL|SUPPLY|2026-11-13 14:00|28196.62": {
       "first_seen": "2026-12-22 22:02:00",
       "acked": false,
-      "new_alert_sent": false,
+      "new_alert_sent": true,
       "last_notified_trailing_sl": null,
       "key": "US100.CASH",
       "mode": "us100_vol_sd",
@@ -438,8 +438,8 @@
       "sl": 1.08498,
       "trailing_sl": null,
       "tp": 1.05258,
-      "open_r": 0.64,
-      "price": 1.0673,
+      "open_r": 0.63,
+      "price": 1.06735,
       "decimals": 5,
       "opened_at": "2026-12-18 06:17:13",
       "opened_at_utc": "2026-12-18 06:17:13",
@@ -459,49 +459,30 @@
       "trailing_sl": 3645.19,
       "last_notified_trailing_sl": 3645.19,
       "tp": null,
-      "open_r": -0.41,
-      "price": 3611.09,
+      "open_r": -0.45,
+      "price": 3613.2,
       "decimals": 2,
       "opened_at": "2026-12-22 10:01:47",
       "opened_at_utc": "2026-12-22 10:01:47",
       "entry_hit_utc": "2026-12-22 06:00"
-    },
-    "US100.CASH|4H_VOL|DEMAND|2026-12-18 14:00|27290.32": {
-      "zone_id": "US100.CASH|4H_VOL|DEMAND|2026-12-18 14:00|27290.32",
-      "key": "US100.CASH",
-      "mode": "us100_vol_sd",
-      "timeframe": "4H",
-      "strategy_label": "4H Vol 1.2× S&D",
-      "direction": "LONG",
-      "order_type": "BUY LIMIT",
-      "entry": 27290.32,
-      "init_sl": 27042.53,
-      "sl": 27042.53,
-      "trailing_sl": null,
-      "tp": 27785.89,
-      "open_r": 1.94,
-      "price": 27770.04,
-      "decimals": 2,
-      "opened_at": "2026-12-22 17:46:48",
-      "opened_at_utc": "2026-12-22 17:46:48",
-      "entry_hit_utc": "2026-12-22 17:30:00"
     }
   },
   "notified_pending": [
-    "AUDCAD|1D|SUPPLY|2026-10-15|0.99225",
-    "EURJPY|1D|SUPPLY|2026-09-02|185.245",
+    "USDJPY|1D|DEMAND|2026-12-01|159.618",
     "GBPJPY|4H_FB|SUPPLY|2026-12-14 14:00|208.223",
-    "GBPAUD|1D|DEMAND|2026-11-05|1.92456",
-    "GBPCHF|1D|DEMAND|2026-07-06|1.07385",
-    "GBPJPY|1D|SUPPLY|2026-09-02|216.359",
-    "USDCAD|1D|DEMAND|2026-12-10|1.42915",
     "EURAUD|1D|DEMAND|2026-11-05|1.60574",
     "AUDJPY|1D|SUPPLY|2026-11-05|110.436",
-    "USDJPY|1D|DEMAND|2026-12-01|159.618",
+    "GBPAUD|1D|DEMAND|2026-11-05|1.92456",
+    "EURGBP|1D|SUPPLY|2026-09-30|0.85705",
     "AUDUSD|1D|SUPPLY|2026-12-10|0.65768",
+    "EURJPY|1D|SUPPLY|2026-09-02|185.245",
+    "GBPCHF|1D|DEMAND|2026-07-06|1.07385",
     "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611",
-    "CADJPY|1D|SUPPLY|2026-09-03|114.633",
-    "EURGBP|1D|SUPPLY|2026-09-30|0.85705"
+    "AUDCAD|1D|SUPPLY|2026-10-15|0.99225",
+    "GBPJPY|1D|SUPPLY|2026-09-02|216.359",
+    "US100.CASH|4H_VOL|SUPPLY|2026-11-13 14:00|28196.62",
+    "USDCAD|1D|DEMAND|2026-12-10|1.42915",
+    "CADJPY|1D|SUPPLY|2026-09-03|114.633"
   ],
   "ignored_trade_ids": [],
   "blocked_trade_ids": [],
@@ -551,17 +532,25 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "23.12.2026 21:02",
+    "updated_at": "23.12.2026 21:16",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-23 20:02:04",
-  "last_alert": "2026-12-22 22:02:00",
+  "last_check": "2026-12-23 20:16:44",
+  "last_alert": "2026-12-23 20:16:44",
   "last_error": null,
   "history": [
+    {
+      "ts": "2026-12-23 20:16:44",
+      "type": "digest",
+      "title": "TP HIT (+2R): US100.CASH BUY · 🆕 US100.CASH SELL",
+      "channels": [
+        "Telegram"
+      ]
+    },
     {
       "ts": "2026-12-22 22:02:00",
       "type": "invalidated",
@@ -717,15 +706,6 @@
       "ts": "2026-12-11 09:01:48",
       "type": "near",
       "title": "🔥 NEAR LIMIT: USDCAD BUY",
-      "channels": [
-        "Discord",
-        "Telegram"
-      ]
-    },
-    {
-      "ts": "2026-12-11 09:01:48",
-      "type": "activated",
-      "title": "ACTIVATED: GBPCHF BUY LIMIT",
       "channels": [
         "Discord",
         "Telegram"
