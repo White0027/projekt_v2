@@ -382,6 +382,26 @@
       "created_at": "2026-12-24 18:00",
       "expires_at": null,
       "max_age_days": null
+    },
+    "CADJPY|1D|SUPPLY|2026-09-03|114.633": {
+      "first_seen": "2026-12-25 22:01:47",
+      "acked": false,
+      "new_alert_sent": false,
+      "last_notified_trailing_sl": null,
+      "key": "CADJPY",
+      "mode": "fx_1d_sd",
+      "timeframe": "1D",
+      "strategy_label": "1D S&D",
+      "order_type": "SELL LIMIT",
+      "direction": "SHORT",
+      "entry": 114.633,
+      "sl": 115.384,
+      "trailing_sl": null,
+      "tp": 113.131,
+      "decimals": 3,
+      "created_at": "2026-09-03",
+      "expires_at": "2027-03-02",
+      "max_age_days": 180
     }
   },
   "active_trades": {
@@ -407,18 +427,18 @@
     }
   },
   "notified_pending": [
-    "USDCAD|1D|DEMAND|2026-12-10|1.42915",
-    "EURGBP|1D|SUPPLY|2026-09-30|0.85705",
-    "GBPJPY|4H_FB|SUPPLY|2026-12-14 14:00|208.223",
-    "AUDUSD|1D|SUPPLY|2026-12-10|0.65768",
-    "GBPAUD|1D|DEMAND|2026-11-05|1.92456",
     "EURJPY|1D|SUPPLY|2026-09-02|185.245",
-    "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611",
+    "GBPJPY|4H_FB|SUPPLY|2026-12-14 14:00|208.223",
+    "GBPCHF|1D|DEMAND|2026-07-06|1.07385",
     "USDJPY|1D|DEMAND|2026-12-01|159.618",
     "GBPJPY|1D|SUPPLY|2026-09-02|216.359",
-    "GBPCHF|1D|DEMAND|2026-07-06|1.07385",
     "AUDCAD|1D|SUPPLY|2026-10-15|0.99225",
-    "AUDJPY|1D|SUPPLY|2026-11-05|110.436"
+    "GBPAUD|1D|DEMAND|2026-11-05|1.92456",
+    "AUDJPY|1D|SUPPLY|2026-11-05|110.436",
+    "EURGBP|1D|SUPPLY|2026-09-30|0.85705",
+    "AUDUSD|1D|SUPPLY|2026-12-10|0.65768",
+    "USDCAD|1D|DEMAND|2026-12-10|1.42915",
+    "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611"
   ],
   "ignored_trade_ids": [],
   "blocked_trade_ids": [],
@@ -470,14 +490,14 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "25.12.2026 22:46",
+    "updated_at": "25.12.2026 23:01",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-25 21:46:49",
+  "last_check": "2026-12-25 22:01:47",
   "last_alert": "2026-12-24 04:01:47",
   "last_error": null,
   "history": [
