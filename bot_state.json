@@ -427,18 +427,18 @@
     }
   },
   "notified_pending": [
+    "GBPAUD|1D|DEMAND|2026-11-05|1.92456",
+    "GBPCHF|1D|DEMAND|2026-07-06|1.07385",
+    "EURJPY|1D|SUPPLY|2026-09-02|185.245",
+    "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611",
+    "AUDCAD|1D|SUPPLY|2026-10-15|0.99225",
+    "USDCAD|1D|DEMAND|2026-12-10|1.42915",
     "AUDJPY|1D|SUPPLY|2026-11-05|110.436",
     "GBPJPY|4H_FB|SUPPLY|2026-12-14 14:00|208.223",
-    "AUDUSD|1D|SUPPLY|2026-12-10|0.65768",
-    "GBPJPY|1D|SUPPLY|2026-09-02|216.359",
-    "GBPCHF|1D|DEMAND|2026-07-06|1.07385",
     "USDJPY|1D|DEMAND|2026-12-01|159.618",
-    "USDCAD|1D|DEMAND|2026-12-10|1.42915",
-    "GBPAUD|1D|DEMAND|2026-11-05|1.92456",
     "EURGBP|1D|SUPPLY|2026-09-30|0.85705",
-    "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611",
-    "EURJPY|1D|SUPPLY|2026-09-02|185.245",
-    "AUDCAD|1D|SUPPLY|2026-10-15|0.99225"
+    "AUDUSD|1D|SUPPLY|2026-12-10|0.65768",
+    "GBPJPY|1D|SUPPLY|2026-09-02|216.359"
   ],
   "ignored_trade_ids": [],
   "blocked_trade_ids": [],
@@ -490,14 +490,14 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "26.12.2026 05:16",
+    "updated_at": "26.12.2026 05:31",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-26 04:16:43",
+  "last_check": "2026-12-26 04:31:40",
   "last_alert": "2026-12-24 04:01:47",
   "last_error": null,
   "history": [
