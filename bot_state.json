@@ -386,7 +386,7 @@
     "CADJPY|1D|SUPPLY|2026-09-03|114.633": {
       "first_seen": "2026-12-25 22:01:47",
       "acked": false,
-      "new_alert_sent": false,
+      "new_alert_sent": true,
       "last_notified_trailing_sl": null,
       "key": "CADJPY",
       "mode": "fx_1d_sd",
@@ -418,8 +418,8 @@
       "sl": 1.08498,
       "trailing_sl": null,
       "tp": 1.05258,
-      "open_r": 0.53,
-      "price": 1.06841,
+      "open_r": 0.55,
+      "price": 1.06822,
       "decimals": 5,
       "opened_at": "2026-12-18 06:17:13",
       "opened_at_utc": "2026-12-18 06:17:13",
@@ -427,18 +427,19 @@
     }
   },
   "notified_pending": [
-    "USDCAD|1D|DEMAND|2026-12-10|1.42915",
-    "AUDJPY|1D|SUPPLY|2026-11-05|110.436",
-    "AUDUSD|1D|SUPPLY|2026-12-10|0.65768",
-    "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611",
+    "CADJPY|1D|SUPPLY|2026-09-03|114.633",
     "AUDCAD|1D|SUPPLY|2026-10-15|0.99225",
-    "EURGBP|1D|SUPPLY|2026-09-30|0.85705",
-    "GBPAUD|1D|DEMAND|2026-11-05|1.92456",
+    "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611",
+    "GBPJPY|4H_FB|SUPPLY|2026-12-14 14:00|208.223",
     "GBPCHF|1D|DEMAND|2026-07-06|1.07385",
     "EURJPY|1D|SUPPLY|2026-09-02|185.245",
+    "USDCAD|1D|DEMAND|2026-12-10|1.42915",
+    "GBPAUD|1D|DEMAND|2026-11-05|1.92456",
     "USDJPY|1D|DEMAND|2026-12-01|159.618",
     "GBPJPY|1D|SUPPLY|2026-09-02|216.359",
-    "GBPJPY|4H_FB|SUPPLY|2026-12-14 14:00|208.223"
+    "EURGBP|1D|SUPPLY|2026-09-30|0.85705",
+    "AUDUSD|1D|SUPPLY|2026-12-10|0.65768",
+    "AUDJPY|1D|SUPPLY|2026-11-05|110.436"
   ],
   "ignored_trade_ids": [],
   "blocked_trade_ids": [],
@@ -490,17 +491,25 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "28.12.2026 06:31",
+    "updated_at": "28.12.2026 06:46",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-28 05:31:45",
-  "last_alert": "2026-12-24 04:01:47",
+  "last_check": "2026-12-28 05:46:55",
+  "last_alert": "2026-12-28 05:46:55",
   "last_error": null,
   "history": [
+    {
+      "ts": "2026-12-28 05:46:55",
+      "type": "new",
+      "title": "🆕 CADJPY SELL",
+      "channels": [
+        "Telegram"
+      ]
+    },
     {
       "ts": "2026-12-24 04:01:47",
       "type": "stop_hit",
@@ -652,15 +661,6 @@
       "ts": "2026-12-11 11:01:46",
       "type": "activated",
       "title": "ACTIVATED: NZDUSD SELL LIMIT",
-      "channels": [
-        "Discord",
-        "Telegram"
-      ]
-    },
-    {
-      "ts": "2026-12-11 10:01:43",
-      "type": "near",
-      "title": "🔥 NEAR LIMIT: AUDUSD SELL",
       "channels": [
         "Discord",
         "Telegram"
