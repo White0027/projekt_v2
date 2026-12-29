@@ -343,23 +343,23 @@
       "expires_at": "2027-02-05",
       "max_age_days": 50
     },
-    "XAUUSD|4H|DONCHIAN_WAIT|SHORT": {
-      "first_seen": "2026-12-24 04:01:47",
+    "XAUUSD|4H|DONCHIAN_ACTIVE|SHORT|2026-12-29 14:00": {
+      "first_seen": "2026-12-29 18:01:48",
       "acked": true,
       "new_alert_sent": true,
-      "last_notified_trailing_sl": 3635.62,
+      "last_notified_trailing_sl": 3601.77,
       "key": "XAUUSD",
       "mode": "xau_donchian",
       "timeframe": "4H",
       "strategy_label": "4H Donchian 30/15",
-      "order_type": "ČEKÁ SHORT (30b Close)",
+      "order_type": "AKTIVNÍ SHORT (+0.0R)",
       "direction": "SHORT",
-      "entry": 3567.7,
-      "sl": 3616.89,
-      "trailing_sl": 3662.36,
+      "entry": 3549.69,
+      "sl": 3601.77,
+      "trailing_sl": 3601.77,
       "tp": null,
       "decimals": 2,
-      "created_at": "2026-12-29 10:00",
+      "created_at": "2026-12-29 14:00",
       "expires_at": null,
       "max_age_days": null
     }
@@ -379,7 +379,7 @@
       "trailing_sl": null,
       "tp": 1.05258,
       "open_r": 1.0,
-      "price": 1.06336,
+      "price": 1.06334,
       "decimals": 5,
       "opened_at": "2026-12-18 06:17:13",
       "opened_at_utc": "2026-12-18 06:17:13",
@@ -398,25 +398,46 @@
       "sl": 208.841,
       "trailing_sl": null,
       "tp": 206.987,
-      "open_r": 1.61,
-      "price": 207.226,
+      "open_r": 1.69,
+      "price": 207.176,
       "decimals": 3,
       "opened_at": "2026-12-29 09:16:56",
       "opened_at_utc": "2026-12-29 09:16:56",
       "entry_hit_utc": "2026-12-29 09:00:00"
+    },
+    "XAUUSD|4H|DONCHIAN_ACTIVE|SHORT|2026-12-29 14:00": {
+      "zone_id": "XAUUSD|4H|DONCHIAN_ACTIVE|SHORT|2026-12-29 14:00",
+      "key": "XAUUSD",
+      "mode": "xau_donchian",
+      "timeframe": "4H",
+      "strategy_label": "4H Donchian 30/15",
+      "direction": "SHORT",
+      "order_type": "AKTIVNÍ SHORT (+0.0R)",
+      "entry": 3549.69,
+      "init_sl": 3601.77,
+      "sl": 3601.77,
+      "trailing_sl": 3601.77,
+      "last_notified_trailing_sl": 3601.77,
+      "tp": null,
+      "open_r": 0.0,
+      "price": 3549.69,
+      "decimals": 2,
+      "opened_at": "2026-12-29 18:01:48",
+      "opened_at_utc": "2026-12-29 18:01:48",
+      "entry_hit_utc": "2026-12-29 14:00"
     }
   },
   "notified_pending": [
     "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611",
-    "EURGBP|1D|SUPPLY|2026-09-30|0.85705",
-    "USDCAD|1D|DEMAND|2026-12-10|1.42915",
-    "GBPCHF|1D|DEMAND|2026-07-06|1.07385",
-    "AUDJPY|1D|SUPPLY|2026-11-05|110.436",
-    "USDJPY|1D|DEMAND|2026-12-01|159.618",
-    "EURJPY|1D|SUPPLY|2026-09-02|185.245",
     "GBPAUD|1D|DEMAND|2026-11-05|1.92456",
+    "USDJPY|1D|DEMAND|2026-12-01|159.618",
+    "AUDUSD|1D|SUPPLY|2026-12-10|0.65768",
     "AUDCAD|1D|SUPPLY|2026-10-15|0.99225",
-    "AUDUSD|1D|SUPPLY|2026-12-10|0.65768"
+    "EURJPY|1D|SUPPLY|2026-09-02|185.245",
+    "GBPCHF|1D|DEMAND|2026-07-06|1.07385",
+    "USDCAD|1D|DEMAND|2026-12-10|1.42915",
+    "EURGBP|1D|SUPPLY|2026-09-30|0.85705",
+    "AUDJPY|1D|SUPPLY|2026-11-05|110.436"
   ],
   "ignored_trade_ids": [],
   "blocked_trade_ids": [],
@@ -448,7 +469,8 @@
     "EURUSD|1D|SUPPLY|2026-12-16|1.07418",
     "XAUUSD|4H|DONCHIAN_ACTIVE|SHORT|2026-12-22 06:00",
     "US100.CASH|4H_VOL|DEMAND|2026-12-18 14:00|27290.32",
-    "GBPJPY|4H_FB|SUPPLY|2026-12-14 14:00|208.223"
+    "GBPJPY|4H_FB|SUPPLY|2026-12-14 14:00|208.223",
+    "XAUUSD|4H|DONCHIAN_ACTIVE|SHORT|2026-12-29 14:00"
   ],
   "invalidated_notified": [
     "GBPUSD|4H_FB|SUPPLY|2026-12-03 02:00|1.29987",
@@ -469,17 +491,25 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "29.12.2026 18:46",
+    "updated_at": "29.12.2026 19:01",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-29 17:46:51",
-  "last_alert": "2026-12-29 09:16:56",
+  "last_check": "2026-12-29 18:01:48",
+  "last_alert": "2026-12-29 18:01:48",
   "last_error": null,
   "history": [
+    {
+      "ts": "2026-12-29 18:01:48",
+      "type": "new",
+      "title": "XAUUSD SHORT",
+      "channels": [
+        "Telegram"
+      ]
+    },
     {
       "ts": "2026-12-29 09:16:56",
       "type": "digest",
@@ -629,15 +659,6 @@
       "ts": "2026-12-14 22:01:44",
       "type": "near",
       "title": "🔥 NEAR LIMIT: GBPJPY SELL ⭐",
-      "channels": [
-        "Discord",
-        "Telegram"
-      ]
-    },
-    {
-      "ts": "2026-12-11 11:01:46",
-      "type": "activated",
-      "title": "ACTIVATED: USDCHF BUY LIMIT",
       "channels": [
         "Discord",
         "Telegram"
