@@ -114,11 +114,13 @@ def run_once() -> int:
 
         limits = res.get("limits", [])
         active_trades = res.get("active_trades", [])
+        sd_cnt, has_xau = main._active_slot_counts(active_trades)
+        xau_sfx = " + XAU" if (main.XAU_SEPARATE_SLOT and has_xau) else ""
         c_4h = sum(1 for x in limits if x.get("timeframe") == "4H")
         c_1d = sum(1 for x in limits if x.get("timeframe") == "1D")
         print(
             f"Kontrola P4 ({main.STRATEGY_VERSION}) dokončena ({fetched_count}/{expected_count} zdrojů): "
-            f"aktivní obchody {len(active_trades)}/{main.MAX_CONCURRENT_POSITIONS} · "
+            f"aktivní obchody {sd_cnt}/{main.MAX_CONCURRENT_POSITIONS}{xau_sfx} · "
             f"celkem {len(limits)} čekajících setupů ({c_4h}× 4H, {c_1d}× 1D)."
         )
         for tr in active_trades:
@@ -142,10 +144,10 @@ def run_once() -> int:
         # Při prvním spuštění nové strategie bez připnutého přehledu poslat krátké potvrzení
         if (not was_initialized) and (not pin_dashboard) and has_channel and (not dry_run):
             title = "Market Bot Online"
-            plain = [f"Active: `{len(active_trades)}/{main.MAX_CONCURRENT_POSITIONS}`", f"Pending: `{len(limits)}`"]
+            plain = [f"Active: `{sd_cnt}/{main.MAX_CONCURRENT_POSITIONS}{xau_sfx}`", f"Pending: `{len(limits)}`"]
             tg_html = (
                 f"<b>Market Bot Online</b>\n"
-                f"Active: <code>{len(active_trades)}/{main.MAX_CONCURRENT_POSITIONS}</code>\n"
+                f"Active: <code>{sd_cnt}/{main.MAX_CONCURRENT_POSITIONS}{xau_sfx}</code>\n"
                 f"Pending: <code>{len(limits)}</code>"
             )
             init_res = main.dispatch_alert(cfg, "init", title, plain, tg_html, color=0x10B981)

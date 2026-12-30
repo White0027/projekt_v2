@@ -175,7 +175,7 @@
         <div class="flex flex-wrap justify-between items-center gap-3">
           <div>
             <h2 class="text-lg font-semibold text-amber-300">P4 Aktivní 4H + 1D Hybrid (seřazeno od nejbližší ceny)</h2>
-            <p class="text-xs text-slate-400">Dukascopy Spot (FTMO/OANDA NY-Close 23:00) · 20 FX 1D S&amp;D (SL 0 %, 180 d.) + 7 FX 4H FVG+BOS (SL 0 %, 50 d.) + XAU 4H Donchian 30/15 + US100 4H Vol 1.2× S&amp;D (SL +20 %) · <strong>C1 Risk Guard:</strong> $50 · Max. 4 aktivní pozice · Same-pair zámek (1D/4H) · Kor. zámek OFF</p>
+            <p class="text-xs text-slate-400">Dukascopy Spot (FTMO/OANDA NY-Close 23:00) · 20 FX 1D S&amp;D (SL 0 %, 180 d.) + 7 FX 4H FVG+BOS (SL 0 %, 50 d.) + XAU 4H Donchian 30/15 + US100 4H Vol 1.2× S&amp;D (SL +20 %) · <strong>Risk Guard 4+1:</strong> $50 · Max. 4 FX+US (+ XAU zvlášť) · Trvalé smazání kolize B[Entry..SL] v A[SL..TP] · 4h SL cooldown</p>
           </div>
           <div class="flex flex-wrap items-center gap-2 text-xs">
             <div class="inline-flex rounded-lg bg-slate-800 p-0.5">
@@ -1328,13 +1328,15 @@
 
       const kpiBase = shown;
       const activeTrades = limitsData.active_trades || [];
-      const placedAll = summary.active_trades_count ?? summary.placed_count ?? activeTrades.length;
+      const placedAll = summary.active_trades_count ?? summary.placed_count ?? activeTrades.filter(t => t.mode !== "xau_donchian").length;
+      const xauActiveCnt = summary.xau_active_count ?? activeTrades.filter(t => t.mode === "xau_donchian").length;
       const maxPos = summary.max_positions ?? 4;
+      const xauTag = xauActiveCnt > 0 ? " + XAU" : "";
 
       document.getElementById("limStatTotal").textContent = `${summary.total ?? allLimits.length} (${summary.count_4h ?? 0}·4H / ${summary.count_1d ?? 0}·1D)`;
       document.getElementById("limStatNew").textContent = String(kpiBase.filter(x => x.is_new).length);
       document.getElementById("limStatNear").textContent = String(kpiBase.filter(x => x.near_zone).length);
-      document.getElementById("limStatPlaced").textContent = `${placedAll} / ${maxPos}`;
+      document.getElementById("limStatPlaced").textContent = `${placedAll} / ${maxPos}${xauTag}`;
 
       const placedCard = document.getElementById("limStatPlacedCard");
       const placedLabel = document.getElementById("limStatPlacedLabel");
@@ -1342,12 +1344,12 @@
       if (placedAll >= maxPos) {
         placedCard.className = "bg-rose-950/35 p-4 rounded-xl border border-rose-500/80";
         placedLabel.className = "text-xs text-rose-300 font-semibold";
-        placedLabel.textContent = `🛑 Strop aktivních obchodů (${placedAll}/${maxPos})!`;
+        placedLabel.textContent = `🛑 Strop FX+US obchodů (${placedAll}/${maxPos}${xauTag})!`;
         placedNum.className = "text-2xl font-bold font-mono text-rose-300 mt-1";
       } else {
         placedCard.className = "bg-slate-900 p-4 rounded-xl border border-sky-800/50";
         placedLabel.className = "text-xs text-sky-300";
-        placedLabel.textContent = `✅ Aktivní obchody (max. ${maxPos})`;
+        placedLabel.textContent = `✅ Aktivní obchody (max. ${maxPos} FX+US + XAU)`;
         placedNum.className = "text-2xl font-bold font-mono text-sky-400 mt-1";
       }
 
@@ -1356,7 +1358,7 @@
       const activeListEl = document.getElementById("activeTradesList");
       if (activeTrades.length) {
         activeBox.classList.remove("hidden");
-        activeTitle.textContent = `📈 Běžící aktivní obchody (${activeTrades.length}/${maxPos}):`;
+        activeTitle.textContent = `📈 Běžící aktivní obchody (${placedAll}/${maxPos}${xauTag}):`;
         activeListEl.innerHTML = activeTrades.map(t => {
           const dec = t.decimals ?? 5;
           const eTxt = t.entry != null ? Number(t.entry).toFixed(dec) : "—";
@@ -1487,7 +1489,10 @@
 
         const warnBadges = [];
         if (lim.same_pair_conflict_with && lim.same_pair_conflict_with.length) {
-          warnBadges.push(`<span class="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-500/70 text-rose-200 text-[10px] font-semibold">⚠️ Same-pair zámek (C1): už označený ${escapeHtml(lim.same_pair_conflict_with.join(", "))}!</span>`);
+          warnBadges.push(`<span class="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-500/70 text-rose-200 text-[10px] font-semibold">⚠️ Kolize se zónou [SL..TP]: ${escapeHtml(lim.same_pair_conflict_with.join(", "))}!</span>`);
+        }
+        if (lim.sl_cooldown_until) {
+          warnBadges.push(`<span class="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/70 text-amber-200 text-[10px] font-semibold">⏳ 4h SL cooldown do ${escapeHtml(lim.sl_cooldown_until)} UTC</span>`);
         }
         if (lim.corr_conflict_with && lim.corr_conflict_with.length) {
           warnBadges.push(`<span class="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-500/60 text-rose-200 text-[10px] font-semibold">⚠️ Korelace s ${escapeHtml(lim.corr_conflict_with.join(", "))}</span>`);

@@ -97,17 +97,26 @@ def get_stale_cache(key: str):
 # - XAUUSD (TOFÍK): Spot XAU/USD · 4H NY-Close Donchian 30/15 Trailing + 1D EMA200 (SL 2×ATR)
 # - US100.CASH (TOFÍK): Spot USATECH.IDX/USD · 4H Vol >= 1.2× + S&D + 1D EMA200 (SL +20 %, TP 1:2R)
 # - BTCUSD (TOFÍK): Manuální Tofík kontext (DXY + Monthly/Weekly + 1H/4H absorpce, CVD v TV)
-# - FTMO $10k Risk Guard (C1): Risk $50 (0,5 %) · Max. 4 aktivní pozice · Same-pair zámek (1D/4H) · Kor. zámek OFF
+# - FTMO $10k Risk Guard (C1+): Risk $50 (0,5 %) · 4+1 sloty (max. 4 FX+US + XAU samostatně) · Trvalé smazání kolize B[Entry..SL] v A[SL..TP] · 4h SL cooldown · Kor. zámek OFF
 # ==============================================================================
 STRATEGY_VERSION = "P4_v2_NY"
 TRACKER_SCHEMA_VERSION = 1
 MAX_CONCURRENT_POSITIONS = 4
+XAU_SEPARATE_SLOT = True          # 4+1: limit 4 aktivních pozic platí jen pro FX + US100, XAUUSD běží v samostatném slotu
 RECOMMENDED_RISK_USD = 50
-SAME_PAIR_LOCK = True    # C1: max. 1 aktivní pozice na jednom páru napříč 1D + 4H
-CORR_GROUP_LOCK = False  # C1: tvrdý korelační zámek vypnut (backtest: +30R, 94.2 % MC)
+SAME_PAIR_LOCK = True             # Max. 1 aktivní pozice na jednom páru napříč 1D + 4H; maže trvale jen zóny B[Entry..SL] kolidující s A[SL..TP]
+SAME_PAIR_SL_COOLDOWN_HOURS = 4   # 4h cooldown na stejném páru po zásahu SL (chrání před kaskádovým výplachem)
+CORR_GROUP_LOCK = False           # C1: tvrdý korelační zámek vypnut (backtest: +30R, 94.2 % MC)
 MAX_ZONE_AGE_DAYS_4H = 50
 MAX_ZONE_AGE_DAYS_1D = 180
-MAX_ALERT_ATR_DISTANCE = 2.5  # Staré odemčené zóny > 2.5× ATR nepípají, dokud se k nim cena nepřiblíží
+MAX_ALERT_ATR_DISTANCE = 2.5      # Staré odemčené zóny > 2.5× ATR nepípají, dokud se k nim cena nepřiblíží
+
+# Výchozí 3letý zero-lookahead backtest P4 (2024–2026): celkem +174.0R (přičítají se živé SL/TP/XAU výstupy)
+BACKTEST_BASE_R = {
+    "FX": 106.0,
+    "XAU": 52.0,
+    "US": 16.0,
+}
 
 # 7 IS-vybraných FX párů ověřených pro 4H FVG + BOS (vedle 1D S&D)
 FX_4H_FB_PAIRS = {"EURCAD", "GBPJPY", "EURJPY", "NZDUSD", "EURCHF", "GBPCHF", "GBPUSD"}
@@ -1590,6 +1599,14 @@ def _default_alerts_state() -> dict:
         "notified_pending": [],
         "ignored_trade_ids": [],
         "blocked_trade_ids": [],
+        "permanently_deleted_zones": [],
+        "pair_sl_cooldown_until": {},
+        "r_tracker": {
+            "FX": 0.0,
+            "XAU": 0.0,
+            "US": 0.0,
+            "recorded_trade_ids": [],
+        },
         "pending_digest_events": [],
         "placed_zones": {},
         "near_notified": [],
@@ -1866,17 +1883,133 @@ def _format_poi_lines(lim: dict, decimals: int) -> tuple[str, str]:
     return f"*POI {poi_r:.1f}R*{warn}", f"<i>POI {poi_r:.1f}R</i>{warn}"
 
 
+def _parse_utc_ts(val: object) -> pd.Timestamp | None:
+    if val is None:
+        return None
+    s = str(val).strip()
+    if not s:
+        return None
+    try:
+        ts = pd.Timestamp(s)
+        if ts.tz is not None:
+            ts = ts.tz_convert("UTC").tz_localize(None)
+        return ts
+    except Exception:
+        return None
+
+
+def _active_slot_counts(active_trades_iter) -> tuple[int, bool]:
+    """Vrátí (počet aktivních pozic v limitu FX+US, zda běží XAUUSD Donchian)."""
+    items = list(active_trades_iter)
+    if not XAU_SEPARATE_SLOT:
+        return len(items), False
+    sd_cnt = sum(1 for t in items if t.get("mode") != "xau_donchian")
+    has_xau = any(t.get("mode") == "xau_donchian" for t in items)
+    return sd_cnt, has_xau
+
+
+def _zone_conflicts_with_trade(zone: dict, trade: dict) -> bool:
+    """
+    Pravidlo kolize: Zóna B [Entry..SL] zasahuje do celého obchodního rozsahu [SL..TP] aktivního obchodu A
+    na stejném páru. Ne-kolidující zóny daleko za SL se nemažou.
+    """
+    if not isinstance(zone, dict) or not isinstance(trade, dict):
+        return False
+    z_key = str(zone.get("key") or "")
+    t_key = str(trade.get("key") or "")
+    if not z_key or z_key != t_key:
+        return False
+    if zone.get("mode") == "xau_donchian" or trade.get("mode") == "xau_donchian":
+        return False
+    try:
+        z_entry = float(zone["entry"])
+        z_sl = float(zone["sl"])
+        t_sl = float(trade["sl"])
+        t_tp = float(trade["tp"]) if trade.get("tp") is not None else float(trade["entry"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    z_lo, z_hi = (z_entry, z_sl) if z_entry <= z_sl else (z_sl, z_entry)
+    t_lo, t_hi = (t_sl, t_tp) if t_sl <= t_tp else (t_tp, t_sl)
+    return max(z_lo, t_lo) <= min(z_hi, t_hi)
+
+
+def _is_pair_in_sl_cooldown(
+    pair_key: str,
+    cooldown_map: dict,
+    ref_utc: pd.Timestamp | datetime,
+) -> tuple[bool, str | None]:
+    if SAME_PAIR_SL_COOLDOWN_HOURS <= 0 or not pair_key or not isinstance(cooldown_map, dict):
+        return False, None
+    until_s = cooldown_map.get(pair_key)
+    until_ts = _parse_utc_ts(until_s)
+    if until_ts is None:
+        return False, None
+    ref_ts = pd.Timestamp(ref_utc)
+    if ref_ts.tz is not None:
+        ref_ts = ref_ts.tz_convert("UTC").tz_localize(None)
+    if ref_ts < until_ts:
+        return True, until_ts.strftime("%Y-%m-%d %H:%M:%S")
+    return False, None
+
+
+def _normalize_r_tracker(raw: object) -> dict:
+    base = {"FX": 0.0, "XAU": 0.0, "US": 0.0, "recorded_trade_ids": []}
+    if not isinstance(raw, dict):
+        return base
+    for k in ("FX", "XAU", "US"):
+        try:
+            base[k] = round(float(raw.get(k, 0.0) or 0.0), 2)
+        except (TypeError, ValueError):
+            base[k] = 0.0
+    base["recorded_trade_ids"] = _dedup_ordered_ids(raw.get("recorded_trade_ids", []))[-500:]
+    return base
+
+
+def _r_bucket_for_trade(item: dict) -> str:
+    mode = str(item.get("mode") or "")
+    key = str(item.get("key") or "").upper()
+    if mode == "xau_donchian" or key == "XAUUSD":
+        return "XAU"
+    if mode == "us100_vol_sd" or key == "US100.CASH":
+        return "US"
+    return "FX"
+
+
+def _record_closed_trade_r(r_tracker: dict, zid: str, item: dict, closed_r: float) -> bool:
+    rec = _dedup_ordered_ids(r_tracker.get("recorded_trade_ids", []))
+    if zid in rec:
+        return False
+    bucket = _r_bucket_for_trade(item)
+    r_tracker[bucket] = round(float(r_tracker.get(bucket, 0.0) or 0.0) + float(closed_r), 2)
+    r_tracker["recorded_trade_ids"] = _append_notified_id(rec, zid, max_len=500)
+    return True
+
+
+def _compute_total_r_summary(r_tracker: dict | None) -> dict:
+    rt = _normalize_r_tracker(r_tracker)
+    fx = round(BACKTEST_BASE_R["FX"] + rt["FX"], 1)
+    xau = round(BACKTEST_BASE_R["XAU"] + rt["XAU"], 1)
+    us = round(BACKTEST_BASE_R["US"] + rt["US"], 1)
+    total = round(fx + xau + us, 1)
+    return {"total": total, "FX": fx, "XAU": xau, "US": us}
+
+
 def format_pinned_dashboard(limits: list[dict], active_trades: list[dict] | None = None) -> dict:
     esc = html.escape
     ts_short = _prague_now_str(with_year=False)
+    now_utc = pd.Timestamp(datetime.now(timezone.utc).replace(tzinfo=None))
 
-    if active_trades is None:
-        with _ALERTS_LOCK:
-            st_tmp = _load_state_unlocked()
+    with _ALERTS_LOCK:
+        st_tmp = _load_state_unlocked()
+        perm_deleted_set = set(_dedup_ordered_ids(st_tmp.get("permanently_deleted_zones", [])))
+        raw_cd = st_tmp.get("pair_sl_cooldown_until")
+        cooldown_map = dict(raw_cd) if isinstance(raw_cd, dict) else {}
+        r_summary = _compute_total_r_summary(st_tmp.get("r_tracker"))
+        if active_trades is None:
             raw_at = st_tmp.get("active_trades") or {}
             active_list = list(raw_at.values()) if isinstance(raw_at, dict) else []
-    else:
-        active_list = [dict(x) for x in active_trades]
+        else:
+            active_list = [dict(x) for x in active_trades]
 
     active_list.sort(key=lambda t: str(t.get("opened_at") or ""))
     price_by_key = {str(x.get("key")): float(x["price"]) for x in limits if x.get("key") and x.get("price") is not None}
@@ -1896,15 +2029,17 @@ def format_pinned_dashboard(limits: list[dict], active_trades: list[dict] | None
                 r_live = ((cp - entry_f) / risk_f) if tr.get("direction") == "LONG" else ((entry_f - cp) / risk_f)
                 tr["open_r"] = round(r_live, 2)
 
-    active_count = len(active_list)
-    at_max = active_count >= MAX_CONCURRENT_POSITIONS
+    sd_active_count, has_xau_active = _active_slot_counts(active_list)
+    at_max = sd_active_count >= MAX_CONCURRENT_POSITIONS
     active_keys = {str(t.get("key") or "") for t in active_list if t.get("key")}
 
     sd_limits = sorted(
         [
             x for x in limits
             if x.get("mode") != "xau_donchian"
-            and not (SAME_PAIR_LOCK and str(x.get("key") or "") in active_keys)
+            and x.get("zone_id") not in perm_deleted_set
+            and not _is_pair_in_sl_cooldown(str(x.get("key") or ""), cooldown_map, now_utc)[0]
+            and not (SAME_PAIR_LOCK and any(_zone_conflicts_with_trade(x, tr) for tr in active_list))
         ],
         key=lambda x: (float(x.get("distance_atr", 99.0)), float(x.get("distance_pct", 99.0))),
     )
@@ -1913,7 +2048,8 @@ def format_pinned_dashboard(limits: list[dict], active_trades: list[dict] | None
     tg_sections: list[str] = [f"<b>{esc(title)}</b>\nUpdated: <code>{esc(ts_short)}</code>"]
     dc_sections: list[str] = [f"Updated: `{ts_short}`"]
 
-    act_hdr = f"ACTIVE TRADES ({active_count}/{MAX_CONCURRENT_POSITIONS}{' MAX' if at_max else ''}):"
+    xau_tag = " + XAU" if (XAU_SEPARATE_SLOT and has_xau_active) else ""
+    act_hdr = f"ACTIVE TRADES ({sd_active_count}/{MAX_CONCURRENT_POSITIONS}{xau_tag}{' MAX' if at_max else ''}):"
     if not active_list:
         tg_sections.append(f"<b>{esc(act_hdr)}</b>\n<i>None</i>")
         dc_sections.append(f"**{act_hdr}**\n*None*")
@@ -1984,12 +2120,23 @@ def format_pinned_dashboard(limits: list[dict], active_trades: list[dict] | None
     tg_body = "\n\n".join(tg_sections) + f"\n\n<b>{esc(pend_hdr)}</b>"
     dc_body = "\n\n".join(dc_sections) + f"\n\n**{pend_hdr}**"
 
+    r_footer_tg = (
+        f"\n\n<b>TOTAL R:</b> <code>{r_summary['total']:+.1f}R</code>\n"
+        f"<i>FX: {r_summary['FX']:+.1f}R · XAU: {r_summary['XAU']:+.1f}R · US: {r_summary['US']:+.1f}R</i>"
+    )
+    r_footer_dc = (
+        f"\n\n**TOTAL R:** `{r_summary['total']:+.1f}R`\n"
+        f"*FX: {r_summary['FX']:+.1f}R · XAU: {r_summary['XAU']:+.1f}R · US: {r_summary['US']:+.1f}R*"
+    )
+
     if not sd_limits:
         tg_body += "\n<i>None</i>"
         dc_body += "\n*None*"
     else:
         tg_included = 0
         dc_included = 0
+        tg_reserve = len(r_footer_tg) + 40
+        dc_reserve = len(r_footer_dc) + 40
 
         for idx, lim in enumerate(sd_limits, start=1):
             dec = int(lim.get("decimals", 5) or 5)
@@ -2019,11 +2166,11 @@ def format_pinned_dashboard(limits: list[dict], active_trades: list[dict] | None
                 f"TP: `{tp_s}`{poi_dc}"
             )
 
-            if tg_included == idx - 1 and (len(tg_body) + len(item_tg) + 40) <= 4000:
+            if tg_included == idx - 1 and (len(tg_body) + len(item_tg) + tg_reserve) <= 4000:
                 tg_body += item_tg
                 tg_included += 1
 
-            if dc_included == idx - 1 and (len(dc_body) + len(item_dc) + 40) <= 3950:
+            if dc_included == idx - 1 and (len(dc_body) + len(item_dc) + dc_reserve) <= 3950:
                 dc_body += item_dc
                 dc_included += 1
 
@@ -2033,6 +2180,9 @@ def format_pinned_dashboard(limits: list[dict], active_trades: list[dict] | None
         rem_dc = len(sd_limits) - dc_included
         if rem_dc > 0:
             dc_body += f"\n\n*… +{rem_dc} more*"
+
+    tg_body += r_footer_tg
+    dc_body += r_footer_dc
 
     return {
         "title": title,
@@ -3068,6 +3218,7 @@ def _build_digest_batches(
     active_count: int,
     max_pos: int,
     hit_max_now: bool,
+    xau_active: bool = False,
 ) -> list[dict]:
     """Seskupí více událostí z jedné kontroly do 1 stručné zprávy (rozdělí jen při překročení 3800 znaků)."""
     if not events:
@@ -3084,15 +3235,23 @@ def _build_digest_batches(
             "color": b_col,
         })
 
-    if hit_max_now and active_count >= max_pos:
-        footer_tg = f"<b>Active: {active_count}/{max_pos} (MAX)</b>\nDelete Pending Limits"
-        footer_dc = [f"**Active: {active_count}/{max_pos} (MAX)**", "Delete Pending Limits"]
-    elif active_count >= max_pos:
-        footer_tg = f"<i>Active: {active_count}/{max_pos} (MAX)</i>"
-        footer_dc = [f"*Active: {active_count}/{max_pos} (MAX)*"]
+    show_active_footer = bool(
+        hit_max_now
+        or any(k in {"activated", "sl_hit", "tp_hit"} for k, _ in events)
+    )
+    if show_active_footer:
+        if hit_max_now and active_count >= max_pos:
+            footer_tg = f"<b>Active: {active_count}/{max_pos} (MAX)</b>\nDelete Pending Limits"
+            footer_dc = [f"**Active: {active_count}/{max_pos} (MAX)**", "Delete Pending Limits"]
+        elif active_count >= max_pos:
+            footer_tg = f"<i>Active: {active_count}/{max_pos} (MAX)</i>"
+            footer_dc = [f"*Active: {active_count}/{max_pos} (MAX)*"]
+        else:
+            footer_tg = f"<i>Active: {active_count}/{max_pos}</i>"
+            footer_dc = [f"*Active: {active_count}/{max_pos}*"]
     else:
-        footer_tg = f"<i>Active: {active_count}/{max_pos}</i>"
-        footer_dc = [f"*Active: {active_count}/{max_pos}*"]
+        footer_tg = ""
+        footer_dc = []
 
     chunks: list[list[dict]] = []
     cur: list[dict] = []
@@ -3116,12 +3275,12 @@ def _build_digest_batches(
             blk = chunk[0]
             dc_title = blk["title"]
             dc_lines = list(blk["plain"])
-            if is_last:
+            if is_last and footer_dc:
                 if hit_max_now and active_count >= max_pos and dc_lines:
                     dc_lines.append("")
                 dc_lines.extend(footer_dc)
             sep_tg = "\n\n" if (hit_max_now and active_count >= max_pos) else "\n"
-            tg_text = f"{blk['tg']}{sep_tg}{footer_tg}" if is_last else blk["tg"]
+            tg_text = f"{blk['tg']}{sep_tg}{footer_tg}" if (is_last and footer_tg) else blk["tg"]
             color = blk["color"]
             kind_out = blk["kind"]
         else:
@@ -3132,11 +3291,11 @@ def _build_digest_batches(
                     dc_lines.append("")
                 dc_lines.append(f"**{blk['title']}**")
                 dc_lines.extend(blk["plain"])
-            if is_last:
+            if is_last and footer_dc:
                 dc_lines.append("")
                 dc_lines.extend(footer_dc)
             tg_text = "\n\n".join(b["tg"] for b in chunk)
-            if is_last:
+            if is_last and footer_tg:
                 tg_text = f"{tg_text}\n\n{footer_tg}"
             color = chunk[0]["color"]
             kind_out = "digest"
@@ -3192,6 +3351,8 @@ def _sync_limits_and_alerts_impl(
             st["notified_pending"] = []
             st["ignored_trade_ids"] = []
             st["blocked_trade_ids"] = []
+            st["permanently_deleted_zones"] = []
+            st["pair_sl_cooldown_until"] = {}
             st["pending_digest_events"] = []
             st["near_notified"] = []
             st["activated_notified"] = []
@@ -3207,11 +3368,13 @@ def _sync_limits_and_alerts_impl(
         valid_ids = active_ids | all_valid_ids
         limits_by_id = {lim["zone_id"]: lim for lim in limits}
 
-        # Jednorázová migrace na automatický hlídač 4 aktivních obchodů (začíná čistě od 0/4 bez zpětných alertů)
+        # Jednorázová migrace na automatický hlídač 4+1 aktivních obchodů (začíná čistě od 0/4 bez zpětných alertů)
         if st.get("tracker_schema") != TRACKER_SCHEMA_VERSION and (has_enough_data or not was_initialized):
             st["tracker_schema"] = TRACKER_SCHEMA_VERSION
             st["active_trades"] = {}
             st["blocked_trade_ids"] = []
+            st["permanently_deleted_zones"] = []
+            st["pair_sl_cooldown_until"] = {}
             st["pending_digest_events"] = []
             for old_z in list(known.keys()):
                 if old_z not in valid_ids:
@@ -3232,6 +3395,26 @@ def _sync_limits_and_alerts_impl(
         ignored_ids = set(ignored_list)
         blocked_list = _dedup_ordered_ids(st.get("blocked_trade_ids", []))
         blocked_ids = set(blocked_list)
+        perm_deleted_list = _dedup_ordered_ids(st.get("permanently_deleted_zones", []))
+        perm_deleted_ids = set(perm_deleted_list)
+        raw_cooldowns = st.get("pair_sl_cooldown_until")
+        pair_sl_cooldown_until: dict[str, str] = dict(raw_cooldowns) if isinstance(raw_cooldowns, dict) else {}
+        r_tracker = _normalize_r_tracker(st.get("r_tracker"))
+
+        def _set_sl_cooldown(pair_key: str, exit_ref_utc: pd.Timestamp | datetime | None) -> None:
+            if SAME_PAIR_SL_COOLDOWN_HOURS <= 0 or not pair_key:
+                return
+            base_ts = _parse_utc_ts(exit_ref_utc) if isinstance(exit_ref_utc, str) else (
+                pd.Timestamp(exit_ref_utc) if exit_ref_utc is not None else pd.Timestamp(now_utc)
+            )
+            if base_ts is None:
+                base_ts = pd.Timestamp(now_utc)
+            if base_ts.tz is not None:
+                base_ts = base_ts.tz_convert("UTC").tz_localize(None)
+            until_ts = base_ts + pd.Timedelta(hours=float(SAME_PAIR_SL_COOLDOWN_HOURS))
+            prev_ts = _parse_utc_ts(pair_sl_cooldown_until.get(pair_key))
+            if prev_ts is None or until_ts > prev_ts:
+                pair_sl_cooldown_until[pair_key] = until_ts.strftime("%Y-%m-%d %H:%M:%S")
 
         near_list = _dedup_ordered_ids(st.get("near_notified", []))
         act_list = _dedup_ordered_ids(st.get("activated_notified", []))
@@ -3287,8 +3470,11 @@ def _sync_limits_and_alerts_impl(
                     inv_list = _append_notified_id(inv_list, zid)
                     inv_notified.add(zid)
                     terminal_notified.add(zid)
+                    closed_r_round = round(closed_r, 1)
+                    if was_initialized:
+                        _record_closed_trade_r(r_tracker, zid, tr, closed_r_round)
                     if was_initialized and cfg.get("notify_invalidated", True):
-                        new_events.append(("stop_hit", {**tr, "closed_r": round(closed_r, 1)}))
+                        new_events.append(("stop_hit", {**tr, "closed_r": closed_r_round}))
             else:
                 t_tf = str(tr.get("timeframe") or ("1D" if "|1D|" in zid else "4H"))
                 mctx = market_context.get(f"{t_key}|{t_tf}") or market_context.get(t_key)
@@ -3301,8 +3487,13 @@ def _sync_limits_and_alerts_impl(
                     active_trades.pop(zid, None)
                     known.pop(zid, None)
                     kind_close = "tp_hit" if ev["outcome"] == "tp_hit" else "sl_hit"
+                    ev_payload = {**tr, "closed_r": ev["closed_r"]}
+                    if kind_close == "sl_hit" and SAME_PAIR_SL_COOLDOWN_HOURS > 0:
+                        _set_sl_cooldown(t_key, ev.get("exit_utc") or now_utc)
+                        ev_payload["cooldown_hours"] = int(SAME_PAIR_SL_COOLDOWN_HOURS)
                     if was_initialized:
-                        new_events.append((kind_close, {**tr, "closed_r": ev["closed_r"]}))
+                        _record_closed_trade_r(r_tracker, zid, tr, float(ev["closed_r"]))
+                        new_events.append((kind_close, ev_payload))
 
         # ------------------------------------------------------------------
         # KROK 2: Zpracovat zmizelé zóny + nový průraz XAUUSD (Aktivace vs. Zrušení)
@@ -3320,7 +3511,7 @@ def _sync_limits_and_alerts_impl(
                 # Pokud byla v active_trades, uzavřel ji Krok 1; jinak šlo o ignorovaný/blokovaný trend
                 known.pop(zid, None)
                 continue
-            if zid in terminal_notified:
+            if zid in terminal_notified or zid in perm_deleted_ids:
                 known.pop(zid, None)
                 notified_pending.discard(zid)
                 continue
@@ -3365,10 +3556,19 @@ def _sync_limits_and_alerts_impl(
             c_key = str(cinfo.get("key") or zid.split("|", 1)[0])
             is_dc = cinfo.get("mode") == "xau_donchian"
             active_keys_now = {str(t.get("key") or "") for t in active_trades.values()}
-            can_open = (
-                len(active_trades) < MAX_CONCURRENT_POSITIONS
-                and not (SAME_PAIR_LOCK and c_key in active_keys_now)
-            )
+            sd_active_now, has_xau_now = _active_slot_counts(active_trades.values())
+            hit_ts_now = _parse_utc_ts(hit_sort) or pd.Timestamp(now_utc)
+            in_sl_cd = (not is_dc) and _is_pair_in_sl_cooldown(c_key, pair_sl_cooldown_until, hit_ts_now)[0]
+
+            if is_dc and XAU_SEPARATE_SLOT:
+                can_open = not has_xau_now
+            else:
+                can_open = (
+                    sd_active_now < MAX_CONCURRENT_POSITIONS
+                    and not (SAME_PAIR_LOCK and c_key in active_keys_now)
+                    and not in_sl_cd
+                    and zid not in perm_deleted_ids
+                )
             notified_pending.discard(zid)
 
             if not can_open:
@@ -3386,15 +3586,21 @@ def _sync_limits_and_alerts_impl(
             if (not is_dc) and cls is not None and (cls.get("sl_touched") or cls.get("tp_touched")):
                 known.pop(zid, None)
                 item_act = {"zone_id": zid, **cinfo}
+                if cls.get("sl_touched") and SAME_PAIR_SL_COOLDOWN_HOURS > 0:
+                    _set_sl_cooldown(c_key, hit_ts_now)
+                _record_closed_trade_r(r_tracker, zid, item_act, -1.0 if cls.get("sl_touched") else 2.0)
                 if cfg.get("notify_activated", True):
                     new_events.append(("activated", item_act))
                     if cls.get("sl_touched"):
-                        new_events.append(("sl_hit", {**item_act, "closed_r": -1.0}))
+                        sl_ev = {**item_act, "closed_r": -1.0}
+                        if SAME_PAIR_SL_COOLDOWN_HOURS > 0:
+                            sl_ev["cooldown_hours"] = int(SAME_PAIR_SL_COOLDOWN_HOURS)
+                        new_events.append(("sl_hit", sl_ev))
                     else:
                         new_events.append(("tp_hit", {**item_act, "closed_r": 2.0}))
                 continue
 
-            # Otevřít nový aktivní obchod (1/4 .. 4/4)
+            # Otevřít nový aktivní obchod (FX+US 1/4..4/4 nebo samostatný XAUUSD slot)
             direction = _infer_zone_direction(zid, cinfo) or "LONG"
             if is_dc:
                 active_trades[zid] = {
@@ -3452,25 +3658,41 @@ def _sync_limits_and_alerts_impl(
                 if cfg.get("notify_activated", True):
                     new_events.append(("activated", {"zone_id": zid, **cinfo}))
 
-            # Dosáhli jsme stropu 4/4 -> smazat zbylé čekající limity v MT5 a ztišit skupinu do uvolnění slotu
-            if len(active_trades) >= MAX_CONCURRENT_POSITIONS:
+            sd_after_open, _ = _active_slot_counts(active_trades.values())
+
+            # Pravidlo kolize: pro FX+US trvale smazat jen zóny B [Entry..SL] zasahující do [SL..TP] aktivního A
+            if (not is_dc) and SAME_PAIR_LOCK:
+                opened_tr = active_trades[zid]
+                candidate_other_ids = (set(known.keys()) | set(limits_by_id.keys()) | set(notified_pending)) - {zid}
+                for ozid in list(candidate_other_ids):
+                    if ozid in active_trades or ozid in perm_deleted_ids or "DONCHIAN" in ozid:
+                        continue
+                    okinfo = limits_by_id.get(ozid) or known.get(ozid) or {}
+                    if not _zone_conflicts_with_trade(okinfo, opened_tr):
+                        continue
+                    was_notified_other = ozid in notified_pending
+                    notified_pending.discard(ozid)
+                    known.pop(ozid, None)
+                    perm_deleted_list = _append_notified_id(perm_deleted_list, ozid)
+                    perm_deleted_ids.add(ozid)
+                    blocked_list = _append_notified_id(blocked_list, ozid)
+                    blocked_ids.add(ozid)
+                    inv_list = _append_notified_id(inv_list, ozid)
+                    inv_notified.add(ozid)
+                    terminal_notified.add(ozid)
+                    if was_notified_other and sd_after_open < MAX_CONCURRENT_POSITIONS:
+                        new_events.append(("locked", {"zone_id": ozid, "key": c_key, **okinfo}))
+
+            # Dosáhli jsme stropu 4/4 pro FX+US -> smazat zbylé čekající S&D limity v MT5 a ztišit do uvolnění slotu
+            if (not is_dc) and sd_after_open >= MAX_CONCURRENT_POSITIONS:
                 hit_max_now = True
                 notified_pending.clear()
                 for kzid, kdata in known.items():
                     if "DONCHIAN" not in kzid and kzid not in active_trades:
                         kdata["new_alert_sent"] = False
-            elif SAME_PAIR_LOCK:
-                # Same-pair lock: pokud byl na stejném páru ohlášen ještě druhý limit (1D vs 4H), zrušit ho
-                for ozid in list(notified_pending):
-                    okinfo = known.get(ozid) or {}
-                    okey = str(okinfo.get("key") or ozid.split("|", 1)[0])
-                    if okey == c_key and ozid != zid:
-                        notified_pending.discard(ozid)
-                        if ozid in known:
-                            known[ozid]["new_alert_sent"] = False
-                        new_events.append(("locked", {"zone_id": ozid, "key": c_key, **okinfo}))
 
         # Expirace a zneplatnění – posílat Delete Limit POUZE na limity, které byly skutečně ohlášeny skupině
+        sd_cnt_pre_inv, _ = _active_slot_counts(active_trades.values())
         for zid, kinfo, cls in non_activated_disappeared:
             known.pop(zid, None)
             was_notified_to_group = zid in notified_pending
@@ -3488,7 +3710,7 @@ def _sync_limits_and_alerts_impl(
                 was_initialized
                 and was_notified_to_group
                 and (not hit_max_now)
-                and len(active_trades) < MAX_CONCURRENT_POSITIONS
+                and sd_cnt_pre_inv < MAX_CONCURRENT_POSITIONS
             ):
                 item_ev = {"zone_id": zid, "reason": reason, "detail": cls["detail"], **kinfo}
                 if reason == "expired" and cfg.get("notify_expired", True):
@@ -3553,12 +3775,47 @@ def _sync_limits_and_alerts_impl(
                 if pkey:
                     active_by_key.setdefault(pkey, []).append(plbl)
 
-        at_max_cap = len(active_trades) >= MAX_CONCURRENT_POSITIONS
-        active_trade_keys = {str(t.get("key") or "") for t in active_trades.values() if t.get("key")}
+        # Vyčistit vypršelé 4h SL cooldowny
+        now_utc_ts = pd.Timestamp(now_utc)
+        pair_sl_cooldown_until = {
+            pk: ts_s
+            for pk, ts_s in pair_sl_cooldown_until.items()
+            if (_parse_utc_ts(ts_s) is not None and _parse_utc_ts(ts_s) > now_utc_ts)
+        }
+
+        # Proaktivně trvale smazat jakoukoli nově vzniklou S&D zónu, jejíž [Entry..SL] zasahuje do [SL..TP] běžícího obchodu na stejném páru
+        if SAME_PAIR_LOCK and active_trades:
+            active_list_now = list(active_trades.values())
+            for lim in limits:
+                lzid = lim["zone_id"]
+                if lim.get("mode") == "xau_donchian" or lzid in active_trades or lzid in perm_deleted_ids:
+                    continue
+                if any(_zone_conflicts_with_trade(lim, tr) for tr in active_list_now):
+                    was_notified_lim = lzid in notified_pending
+                    notified_pending.discard(lzid)
+                    known.pop(lzid, None)
+                    perm_deleted_list = _append_notified_id(perm_deleted_list, lzid)
+                    perm_deleted_ids.add(lzid)
+                    blocked_list = _append_notified_id(blocked_list, lzid)
+                    blocked_ids.add(lzid)
+                    inv_list = _append_notified_id(inv_list, lzid)
+                    inv_notified.add(lzid)
+                    terminal_notified.add(lzid)
+                    sd_tmp_cnt, _ = _active_slot_counts(active_trades.values())
+                    if was_initialized and was_notified_lim and sd_tmp_cnt < MAX_CONCURRENT_POSITIONS:
+                        new_events.append(("locked", {"zone_id": lzid, **lim}))
+
+        # Trvale smazané zóny odebrat z aktuálního seznamu platných limitů
+        limits = [lim for lim in limits if lim["zone_id"] not in perm_deleted_ids]
+
+        sd_active_now, has_xau_now = _active_slot_counts(active_trades.values())
+        at_max_cap = sd_active_now >= MAX_CONCURRENT_POSITIONS
+        active_trade_list = list(active_trades.values())
         max_alert_atr = float(cfg.get("max_alert_atr", MAX_ALERT_ATR_DISTANCE) or MAX_ALERT_ATR_DISTANCE)
 
         for lim in limits:
             zid = lim["zone_id"]
+            is_dc = lim.get("mode") == "xau_donchian"
             lim["is_placed"] = (zid in placed) or (zid in active_trades)
             lim["is_active_trade"] = zid in active_trades
             grp = lim.get("corr_group")
@@ -3566,19 +3823,22 @@ def _sync_limits_and_alerts_impl(
                 [k for k in active_by_group.get(grp, []) if k != lim["key"]]
                 if (CORR_GROUP_LOCK and grp) else []
             )
-            same_pair_conflicts = (
-                [lbl for lbl in active_by_key.get(lim["key"], []) if not (zid in active_trades and "ACTIVE" in lbl and len(active_by_key.get(lim["key"], [])) == 1)]
-                if SAME_PAIR_LOCK else []
+            in_sl_cd, cd_until_s = (
+                _is_pair_in_sl_cooldown(lim["key"], pair_sl_cooldown_until, now_utc_ts)
+                if not is_dc else (False, None)
             )
-            if SAME_PAIR_LOCK and lim["key"] in active_trade_keys and not lim["is_active_trade"]:
-                same_pair_conflicts = [
+            same_pair_conflicts = (
+                [
                     str(t.get("strategy_label") or t.get("timeframe") or "ACTIVE")
-                    for t in active_trades.values()
-                    if t.get("key") == lim["key"]
+                    for t in active_trade_list
+                    if t.get("key") == lim["key"] and _zone_conflicts_with_trade(lim, t)
                 ]
+                if (SAME_PAIR_LOCK and not is_dc and not lim["is_active_trade"]) else []
+            )
             lim["corr_conflict_with"] = sorted(set(corr_conflicts))
             lim["same_pair_conflict_with"] = sorted(set(same_pair_conflicts))
-            lim["max_pos_reached"] = (not lim["is_active_trade"]) and at_max_cap
+            lim["sl_cooldown_until"] = cd_until_s
+            lim["max_pos_reached"] = (not is_dc) and (not lim["is_active_trade"]) and at_max_cap
 
             snap = {
                 "key": lim["key"],
@@ -3598,7 +3858,6 @@ def _sync_limits_and_alerts_impl(
             }
 
             suppress = bool(lim.get("suppress_new_alert"))
-            is_dc = lim.get("mode") == "xau_donchian"
             within_reach = bool(lim["is_fresh_24h"] or float(lim.get("distance_atr", 99.0)) <= max_alert_atr)
 
             if not was_initialized:
@@ -3631,11 +3890,11 @@ def _sync_limits_and_alerts_impl(
             if is_dc or suppress:
                 continue
 
-            pair_locked = bool(SAME_PAIR_LOCK and lim["key"] in active_trade_keys)
+            pair_blocked_for_alert = bool(same_pair_conflicts or in_sl_cd)
 
             if (
                 (not at_max_cap)
-                and (not pair_locked)
+                and (not pair_blocked_for_alert)
                 and within_reach
                 and (not known[zid].get("new_alert_sent", False))
             ):
@@ -3646,7 +3905,7 @@ def _sync_limits_and_alerts_impl(
 
             if (
                 (not at_max_cap)
-                and (not pair_locked)
+                and (not pair_blocked_for_alert)
                 and cfg.get("notify_near_zone")
                 and lim["distance_atr"] <= float(cfg.get("near_atr_threshold", 0.8))
                 and zid not in near_notified
@@ -3671,7 +3930,9 @@ def _sync_limits_and_alerts_impl(
                     queued_events.append((str(entry[0]), dict(entry[1])))
 
         all_events_to_send = queued_events + new_events
-        active_count_now = len(active_trades)
+        sd_active_count_now, has_xau_active_now = _active_slot_counts(active_trades.values())
+        active_count_now = sd_active_count_now
+        total_active_count_now = len(active_trades)
         active_trades_list = sorted(active_trades.values(), key=lambda t: str(t.get("opened_at") or ""))
 
         if not can_send:
@@ -3685,9 +3946,12 @@ def _sync_limits_and_alerts_impl(
         if was_initialized or has_enough_data:
             st["initialized"] = True
         st["active_trades"] = active_trades
-        st["notified_pending"] = [z for z in _dedup_ordered_ids(list(notified_pending)) if z in valid_ids]
+        st["notified_pending"] = [z for z in _dedup_ordered_ids(list(notified_pending)) if z in valid_ids and z not in perm_deleted_ids]
         st["ignored_trade_ids"] = ignored_list[-100:]
         st["blocked_trade_ids"] = blocked_list[-200:]
+        st["permanently_deleted_zones"] = perm_deleted_list[-500:]
+        st["pair_sl_cooldown_until"] = pair_sl_cooldown_until
+        st["r_tracker"] = r_tracker
         st["near_notified"] = near_list[-500:]
         st["activated_notified"] = act_list[-500:]
         st["invalidated_notified"] = inv_list[-500:]
@@ -3703,6 +3967,7 @@ def _sync_limits_and_alerts_impl(
             active_count=active_count_now,
             max_pos=MAX_CONCURRENT_POSITIONS,
             hit_max_now=hit_max_now,
+            xau_active=has_xau_active_now,
         )
         all_batches_delivered = True
         for b_idx, batch in enumerate(batches):
@@ -3764,8 +4029,12 @@ def _sync_limits_and_alerts_impl(
         "unplaced_count": sum(1 for x in limits if not x["is_placed"]),
         "near_count": sum(1 for x in limits if x["near_zone"]),
         "active_trades_count": active_count_now,
+        "xau_active_count": 1 if has_xau_active_now else 0,
+        "total_active_trades_count": total_active_count_now,
         "placed_count": active_count_now,
         "max_positions": MAX_CONCURRENT_POSITIONS,
+        "xau_separate_slot": XAU_SEPARATE_SLOT,
+        "sl_cooldown_hours": SAME_PAIR_SL_COOLDOWN_HOURS,
         "risk_usd": RECOMMENDED_RISK_USD,
         "stale_count": len(stale_placed),
     }
