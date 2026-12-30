@@ -44,7 +44,7 @@ def _meaningful_state_fingerprint(raw_state: dict | None) -> str | None:
     kn = st.get("known_zones")
     if isinstance(kn, dict):
         for zid, kinfo in kn.items():
-            if "DONCHIAN_WAIT" in str(zid) and isinstance(kinfo, dict):
+            if ("DONCHIAN_WAIT" in str(zid) or "SQUEEZE_WAIT" in str(zid)) and isinstance(kinfo, dict):
                 kinfo.pop("sl", None)
     return json.dumps(st, sort_keys=True, ensure_ascii=False)
 
@@ -114,8 +114,8 @@ def run_once() -> int:
 
         limits = res.get("limits", [])
         active_trades = res.get("active_trades", [])
-        sd_cnt, has_xau = main._active_slot_counts(active_trades)
-        xau_sfx = " + XAU" if (main.XAU_SEPARATE_SLOT and has_xau) else ""
+        sd_cnt, has_xau, has_btc = main._active_slot_counts(active_trades)
+        xau_sfx = main._slot_suffix(has_xau, has_btc)
         c_4h = sum(1 for x in limits if x.get("timeframe") == "4H")
         c_1d = sum(1 for x in limits if x.get("timeframe") == "1D")
         print(

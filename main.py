@@ -95,15 +95,17 @@ def get_stale_cache(key: str):
 # - 20 FX (MOJE): 1D NY-Close S&D + 1D EMA200 (SL 0 %, TP 1:2R, platnost 180 dnů)
 # - 7 IS-ověřených FX navíc: 4H NY-Close S&D + FVG + BOS + 1D EMA200 (SL 0 %, 50 dnů)
 # - XAUUSD (TOFÍK): Spot XAU/USD · 4H NY-Close Donchian 30/15 Trailing + 1D EMA200 (SL 2×ATR)
-# - US100.CASH (TOFÍK): Spot USATECH.IDX/USD · 4H Vol >= 1.2× + S&D + 1D EMA200 (SL +20 %, TP 1:2R)
-# - BTCUSD (TOFÍK): Manuální Tofík kontext (DXY + Monthly/Weekly + 1H/4H absorpce, CVD v TV)
-# - FTMO $10k Risk Guard (C1+): Risk $50 (0,5 %) · 4+1 sloty (max. 4 FX+US + XAU samostatně) · Trvalé smazání kolize B[Entry..SL] v A[SL..TP] · 4h SL cooldown · Kor. zámek OFF
+# - US100.CASH (TOFÍK): Spot USATECH.IDX/USD · 4H Vol >= 1.2× + S&D + 1D EMA200 (SL +20 %, TP 1:3R)
+# - BTCUSD (TOFÍK): Spot BTC/USD · 4H UTC BB/KC Volatility Squeeze + 3×ATR Chandelier Trailing + 1D EMA200 (SL 2×ATR)
+# - FTMO $10k Risk Guard (C1+): Risk $50 (0,5 %) · 4+1+1 sloty (max. 4 FX+US + XAU + BTC samostatně) · Trvalé smazání kolize B[Entry..SL] v A[SL..TP] · 4h SL cooldown · Kor. zámek OFF
 # ==============================================================================
 STRATEGY_VERSION = "P4_v2_NY"
 TRACKER_SCHEMA_VERSION = 1
 MAX_CONCURRENT_POSITIONS = 4
-XAU_SEPARATE_SLOT = True          # 4+1: limit 4 aktivních pozic platí jen pro FX + US100, XAUUSD běží v samostatném slotu
+XAU_SEPARATE_SLOT = True          # 4+1+1: limit 4 aktivních pozic platí jen pro FX + US100, XAUUSD běží v samostatném slotu
+BTC_SEPARATE_SLOT = True          # 4+1+1: BTCUSD 4H BB/KC Squeeze běží v samostatném slotu
 RECOMMENDED_RISK_USD = 50
+US100_TP_R = 3.0                  # Ověřeno 3Y backtestem 2024–2026: US100 TP 1:3R (+48R vs +26R při 2R, PF 2.14)
 SAME_PAIR_LOCK = True             # Max. 1 aktivní pozice na jednom páru napříč 1D + 4H; maže trvale jen zóny B[Entry..SL] kolidující s A[SL..TP]
 SAME_PAIR_SL_COOLDOWN_HOURS = 4   # 4h cooldown na stejném páru po zásahu SL (chrání před kaskádovým výplachem)
 CORR_GROUP_LOCK = False           # C1: tvrdý korelační zámek vypnut (backtest: +30R, 94.2 % MC)
@@ -111,11 +113,12 @@ MAX_ZONE_AGE_DAYS_4H = 50
 MAX_ZONE_AGE_DAYS_1D = 180
 MAX_ALERT_ATR_DISTANCE = 2.5      # Staré odemčené zóny > 2.5× ATR nepípají, dokud se k nim cena nepřiblíží
 
-# Výchozí 3letý zero-lookahead backtest P4 (2024–2026): celkem +174.0R (přičítají se živé SL/TP/XAU výstupy)
+# Výchozí 3letý zero-lookahead backtest P4 + US100 3R + BTC Squeeze (2024–2026): celkem +233.1R (přičítají se živé výstupy)
 BACKTEST_BASE_R = {
-    "FX": 106.0,
+    "FX": 105.0,
     "XAU": 52.0,
-    "US": 16.0,
+    "US": 48.0,
+    "BTC": 28.1,
 }
 
 # 7 IS-vybraných FX párů ověřených pro 4H FVG + BOS (vedle 1D S&D)
@@ -147,7 +150,7 @@ WATCHLIST = [
     # TOFÍK (Zlato, Nasdaq, BTC)
     {"key": "XAUUSD",     "yf": "GC=F",     "duka": duka_ins.I_XAU_USD,         "group": "TOFÍK", "is_forex": False, "mode": "xau_donchian"},
     {"key": "US100.CASH", "yf": "NQ=F",     "duka": duka_ins.I_USATECH_IDX_USD, "group": "TOFÍK", "is_forex": False, "mode": "us100_vol_sd"},
-    {"key": "BTCUSD",     "yf": "BTC-USD",  "duka": duka_ins.I_BTC_USD,         "group": "TOFÍK", "is_forex": False, "mode": "btc_manual"},
+    {"key": "BTCUSD",     "yf": "BTC-USD",  "duka": duka_ins.I_BTC_USD,         "group": "TOFÍK", "is_forex": False, "mode": "btc_squeeze"},
 ]
 
 MY_FOREX_PAIRS = {item["yf"]: item["key"] for item in WATCHLIST if item["is_forex"]}
@@ -503,21 +506,43 @@ def compute_ema_direction(series: pd.Series, fast: int = 20, slow: int = 50) -> 
     return "flat"
 
 
-def compute_d1_ema200_bias(df_daily: pd.DataFrame, ny_close: bool = True) -> str:
+def compute_d1_ema_bias(df_daily: pd.DataFrame, span: int = 200, ny_close: bool = True) -> str:
     """
-    Hlavní 1D konfirmace (Close vs. EMA 200) z poslední UZAVŘENÉ denní svíčky.
+    1D konfirmace (Close vs. EMA `span`) z poslední UZAVŘENÉ denní svíčky.
     Pro FX, Zlato a US100 (ny_close=True) se řídí přesným FTMO / OANDA přelomem dne v 17:00 NY (23:00 CET/CEST).
-    Brání intraday přeblikávání trendu během dne, když cena osciluje kolem EMA 200.
+    Brání intraday přeblikávání trendu během dne, když cena osciluje kolem EMA.
     """
     if df_daily is None or len(df_daily) < 20:
         return "LONG"
     c = df_daily["Close"].dropna()
     if len(c) < 2:
         return "LONG"
-    ema_s = c.ewm(span=200, adjust=False).mean()
+    ema_s = c.ewm(span=span, adjust=False).mean()
     ref_today = current_ftmo_date() if ny_close else datetime.now(timezone.utc).date()
     use_idx = -2 if (pd.Timestamp(c.index[-1]).date() >= ref_today and len(c) >= 2) else -1
     return "LONG" if float(c.iloc[use_idx]) >= float(ema_s.iloc[use_idx]) else "SHORT"
+
+
+def compute_d1_ema200_bias(df_daily: pd.DataFrame, ny_close: bool = True) -> str:
+    return compute_d1_ema_bias(df_daily, span=200, ny_close=ny_close)
+
+
+def compute_d1_ema50_bias(df_daily: pd.DataFrame, ny_close: bool = True) -> str:
+    return compute_d1_ema_bias(df_daily, span=50, ny_close=ny_close)
+
+
+def _is_sd_a_plus(zone: dict | None, d1_ema50_bias: str) -> bool:
+    """Vítězná A+ konfluence (backtest 2024–2026): Leg Volume >= 1.2× SMA20 + 1D EMA50 ve směru zóny."""
+    if not isinstance(zone, dict):
+        return False
+    direction = zone.get("direction")
+    vol_m = zone.get("leg_vol_mult")
+    return bool(
+        direction in {"LONG", "SHORT"}
+        and direction == d1_ema50_bias
+        and vol_m is not None
+        and float(vol_m) >= 1.2
+    )
 
 
 def serialize_candles(df: pd.DataFrame, decimals: int, intraday: bool) -> list[dict]:
@@ -550,6 +575,7 @@ def detect_fresh_sd_zones(
     require_fvg: bool = False,
     require_bos: bool = False,
     bos_lookback: int = 10,
+    tp_r: float = 2.0,
 ) -> dict:
     mult, unit = get_pip_multiplier(symbol)
     intraday = timeframe == "4H"
@@ -678,7 +704,7 @@ def detect_fresh_sd_zones(
 
             sl_price = distal - sl_buffer * width
             risk = proximal - sl_price
-            tp_2r = proximal + 2.0 * risk
+            tp_2r = proximal + float(tp_r) * risk
             dist_raw = curr_price - proximal
 
             fresh_demands.append({
@@ -692,6 +718,7 @@ def detect_fresh_sd_zones(
                 "distal": round(distal, decimals),
                 "sl": round(sl_price, decimals),
                 "tp_2r": round(tp_2r, decimals),
+                "tp_r": float(tp_r),
                 "risk_size": round(risk * mult, 1),
                 "width": round(width * mult, 1),
                 "distance": round(dist_raw * mult, 1),
@@ -717,7 +744,7 @@ def detect_fresh_sd_zones(
 
             sl_price = distal + sl_buffer * width
             risk = sl_price - proximal
-            tp_2r = proximal - 2.0 * risk
+            tp_2r = proximal - float(tp_r) * risk
             dist_raw = proximal - curr_price
 
             fresh_supplies.append({
@@ -731,6 +758,7 @@ def detect_fresh_sd_zones(
                 "distal": round(distal, decimals),
                 "sl": round(sl_price, decimals),
                 "tp_2r": round(tp_2r, decimals),
+                "tp_r": float(tp_r),
                 "risk_size": round(risk * mult, 1),
                 "width": round(width * mult, 1),
                 "distance": round(dist_raw * mult, 1),
@@ -1233,6 +1261,245 @@ def detect_donchian_setup(
 
 
 # ==============================================================================
+# 4B. BTCUSD SPOT 4H BB/KC VOLATILITY SQUEEZE + 3×ATR CHANDELIER TRAILING + 1D EMA200
+# ==============================================================================
+def detect_btc_squeeze_setup(
+    df_4h: pd.DataFrame,
+    df_daily: pd.DataFrame,
+    d1_bias: str,
+    decimals: int,
+    sl_atr_mult: float = 2.0,
+    trail_atr_mult: float = 3.0,
+) -> dict | None:
+    """
+    1H-verifikovaná strategie pro Spot BTCUSD (+28.1R / 3Y, WR 42.3 %, PF 1.74, DD 8.2R, 4H closed-bar trailing):
+    - Komprese: Bollinger Bands (20, 2.0) uvnitř Keltnerova kanálu (20, 1.5× ATR20) alespoň v 1 ze 4 předchozích 4H svíček
+    - Vstup: uzavřená 4H UTC svíčka zavře nad KC_hi i BB_hi (při 1D > EMA200) nebo pod KC_lo i BB_lo (při 1D < EMA200)
+    - Počáteční SL: 2.0× 4H ATR(20)
+    - Výstup: 3.0× ATR(20) Chandelier Trailing Stop (posouvá se jednosměrně po každé uzavřené 4H UTC svíčce, bez pevného TP)
+    """
+    if df_4h is None or len(df_4h) < 55 or df_daily is None or len(df_daily) < 25:
+        return None
+
+    sub = df_4h.tail(360).copy()
+    opens = sub["Open"].to_numpy(dtype=float)
+    highs = sub["High"].to_numpy(dtype=float)
+    lows = sub["Low"].to_numpy(dtype=float)
+    closes = sub["Close"].to_numpy(dtype=float)
+    cs = sub["Close"]
+    atrs = compute_atr(sub, 20).to_numpy(dtype=float)
+    sma20 = cs.rolling(20).mean().to_numpy(dtype=float)
+    std20 = cs.rolling(20).std().to_numpy(dtype=float)
+    bb_hi = sma20 + 2.0 * std20
+    bb_lo = sma20 - 2.0 * std20
+    kc_hi = sma20 + 1.5 * atrs
+    kc_lo = sma20 - 1.5 * atrs
+    in_sq = (bb_hi < kc_hi) & (bb_lo > kc_lo)
+    dates = sub.index
+    n = len(sub)
+
+    c1d = df_daily["Close"]
+    e200_1d = c1d.ewm(span=200, adjust=False).mean()
+    dates_utc = pd.to_datetime(dates)
+    if dates_utc.tz is not None:
+        dates_utc = dates_utc.tz_convert("UTC").tz_localize(None)
+    days_4h = dates_utc.floor("1D")
+    d1_bull_series = (c1d >= e200_1d).shift(1).reindex(days_4h, method="ffill").to_numpy()
+
+    active = None
+    last_is_open = _is_last_candle_open(sub, timeframe="4H", ny_close=False)
+    last_closed_idx = (n - 2) if last_is_open else (n - 1)
+
+    for t in range(30, n):
+        if active is not None:
+            if active["direction"] == "LONG":
+                if lows[t] <= active["stop"]:
+                    active = None
+                elif t <= last_closed_idx:
+                    active["best_px"] = max(active["best_px"], float(highs[t]))
+                    active["stop"] = max(active["stop"], active["best_px"] - active["trail_dist"])
+            else:
+                if highs[t] >= active["stop"]:
+                    active = None
+                elif t <= last_closed_idx:
+                    active["best_px"] = min(active["best_px"], float(lows[t]))
+                    active["stop"] = min(active["stop"], active["best_px"] + active["trail_dist"])
+
+        if active is None and t >= 30:
+            ap = float(atrs[t - 1])
+            if not (math.isfinite(ap) and ap > 0 and math.isfinite(kc_hi[t - 1]) and math.isfinite(bb_hi[t - 1])):
+                continue
+            if not bool(np.any(in_sq[t - 5 : t - 1])):
+                continue
+            is_d1_bull = bool(d1_bull_series[t]) if pd.notna(d1_bull_series[t]) else (d1_bias == "LONG")
+
+            if is_d1_bull and closes[t - 1] > kc_hi[t - 1] and closes[t - 1] > bb_hi[t - 1]:
+                entry = float(opens[t])
+                risk = sl_atr_mult * ap
+                trail_dist = trail_atr_mult * ap
+                stop = entry - risk
+                if lows[t] > stop:
+                    best_px = float(highs[t]) if t <= last_closed_idx else entry
+                    eff_stop = max(stop, best_px - trail_dist) if t <= last_closed_idx else stop
+                    active = {
+                        "direction": "LONG",
+                        "entry": entry,
+                        "init_sl": stop,
+                        "stop": eff_stop,
+                        "risk": risk,
+                        "best_px": best_px,
+                        "trail_dist": trail_dist,
+                        "entry_idx": t,
+                        "breakout_at": dates[t - 1].strftime("%Y-%m-%d %H:%M"),
+                        "created_at": dates[t].strftime("%Y-%m-%d %H:%M"),
+                        "entry_time": format_chart_time(dates[t], intraday=True),
+                    }
+            elif (not is_d1_bull) and closes[t - 1] < kc_lo[t - 1] and closes[t - 1] < bb_lo[t - 1]:
+                entry = float(opens[t])
+                risk = sl_atr_mult * ap
+                trail_dist = trail_atr_mult * ap
+                stop = entry + risk
+                if highs[t] < stop:
+                    best_px = float(lows[t]) if t <= last_closed_idx else entry
+                    eff_stop = min(stop, best_px + trail_dist) if t <= last_closed_idx else stop
+                    active = {
+                        "direction": "SHORT",
+                        "entry": entry,
+                        "init_sl": stop,
+                        "stop": eff_stop,
+                        "risk": risk,
+                        "best_px": best_px,
+                        "trail_dist": trail_dist,
+                        "entry_idx": t,
+                        "breakout_at": dates[t - 1].strftime("%Y-%m-%d %H:%M"),
+                        "created_at": dates[t].strftime("%Y-%m-%d %H:%M"),
+                        "entry_time": format_chart_time(dates[t], intraday=True),
+                    }
+
+    # Čerstvý průraz na právě uzavřené 4H svíčce n-1, pokud Dukascopy ještě neposlalo novou rozpracovanou svíčku
+    if active is None and (not last_is_open) and last_closed_idx >= 30:
+        ap = float(atrs[last_closed_idx])
+        if (
+            math.isfinite(ap) and ap > 0
+            and math.isfinite(kc_hi[last_closed_idx]) and math.isfinite(bb_hi[last_closed_idx])
+            and bool(np.any(in_sq[last_closed_idx - 4 : last_closed_idx]))
+        ):
+            is_d1_bull = d1_bias == "LONG"
+            if is_d1_bull and closes[last_closed_idx] > kc_hi[last_closed_idx] and closes[last_closed_idx] > bb_hi[last_closed_idx]:
+                entry = float(closes[last_closed_idx])
+                risk = sl_atr_mult * ap
+                trail_dist = trail_atr_mult * ap
+                stop = entry - risk
+                best_px = float(highs[last_closed_idx])
+                active = {
+                    "direction": "LONG",
+                    "entry": entry,
+                    "init_sl": stop,
+                    "stop": max(stop, best_px - trail_dist),
+                    "risk": risk,
+                    "best_px": best_px,
+                    "trail_dist": trail_dist,
+                    "entry_idx": last_closed_idx,
+                    "breakout_at": dates[last_closed_idx].strftime("%Y-%m-%d %H:%M"),
+                    "created_at": dates[last_closed_idx].strftime("%Y-%m-%d %H:%M"),
+                    "entry_time": format_chart_time(dates[last_closed_idx], intraday=True),
+                }
+            elif (not is_d1_bull) and closes[last_closed_idx] < kc_lo[last_closed_idx] and closes[last_closed_idx] < bb_lo[last_closed_idx]:
+                entry = float(closes[last_closed_idx])
+                risk = sl_atr_mult * ap
+                trail_dist = trail_atr_mult * ap
+                stop = entry + risk
+                best_px = float(lows[last_closed_idx])
+                active = {
+                    "direction": "SHORT",
+                    "entry": entry,
+                    "init_sl": stop,
+                    "stop": min(stop, best_px + trail_dist),
+                    "risk": risk,
+                    "best_px": best_px,
+                    "trail_dist": trail_dist,
+                    "entry_idx": last_closed_idx,
+                    "breakout_at": dates[last_closed_idx].strftime("%Y-%m-%d %H:%M"),
+                    "created_at": dates[last_closed_idx].strftime("%Y-%m-%d %H:%M"),
+                    "entry_time": format_chart_time(dates[last_closed_idx], intraday=True),
+                }
+
+    curr_price = float(closes[-1])
+    curr_atr = float(atrs[last_closed_idx]) if math.isfinite(atrs[last_closed_idx]) and atrs[last_closed_idx] > 0 else float(atrs[-1])
+    sq_now = bool(in_sq[last_closed_idx])
+    sq_recent = bool(np.any(in_sq[max(0, last_closed_idx - 3) : last_closed_idx + 1]))
+    bo_hi_now = float(max(kc_hi[last_closed_idx], bb_hi[last_closed_idx]))
+    bo_lo_now = float(min(kc_lo[last_closed_idx], bb_lo[last_closed_idx]))
+
+    # Série pro graf (KC horní/dolní + orientační Chandelier 3×ATR)
+    plot_long = (active["direction"] == "LONG") if active is not None else (d1_bias == "LONG")
+    hi_pts, lo_pts, trail_pts = [], [], []
+    start_plot = max(25, n - 140)
+    for k in range(start_plot, n):
+        if not (math.isfinite(kc_hi[k]) and math.isfinite(kc_lo[k]) and math.isfinite(atrs[k])):
+            continue
+        ts_k = format_chart_time(dates[k], intraday=True)
+        hi_pts.append({"time": ts_k, "value": round(float(max(kc_hi[k], bb_hi[k])), decimals)})
+        lo_pts.append({"time": ts_k, "value": round(float(min(kc_lo[k], bb_lo[k])), decimals)})
+        t_val = (float(np.max(highs[max(0, k - 14) : k + 1])) - trail_atr_mult * float(atrs[k])) if plot_long else (float(np.min(lows[max(0, k - 14) : k + 1])) + trail_atr_mult * float(atrs[k]))
+        trail_pts.append({"time": ts_k, "value": round(t_val, decimals)})
+
+    if active is not None:
+        is_long = active["direction"] == "LONG"
+        open_r = ((curr_price - active["entry"]) / active["risk"]) if is_long else ((active["entry"] - curr_price) / active["risk"])
+        dist_to_stop = abs(curr_price - active["stop"])
+        return {
+            "state": "active_trend",
+            "engine": "btc_squeeze",
+            "direction": active["direction"],
+            "squeeze_active": sq_recent,
+            "entry": round(active["entry"], decimals),
+            "init_sl": round(active["init_sl"], decimals),
+            "trailing_sl": round(active["stop"], decimals),
+            "risk_size": round(active["risk"], 1),
+            "open_r": round(open_r, 2),
+            "dist_to_stop": round(dist_to_stop, 1),
+            "bars_in_trade": int(n - 1 - active["entry_idx"]),
+            "breakout_at": active["breakout_at"],
+            "created_at": active["created_at"],
+            "entry_time": active["entry_time"],
+            "breakout_level": round(bo_hi_now if is_long else bo_lo_now, decimals),
+            "atr_4h": round(curr_atr, 2),
+            "dc30_hi_line": hi_pts,
+            "dc30_lo_line": lo_pts,
+            "dc15_trail_line": trail_pts,
+            "unit": "b.",
+        }
+
+    is_long = d1_bias == "LONG"
+    bo_lvl = bo_hi_now if is_long else bo_lo_now
+    est_risk = sl_atr_mult * curr_atr
+    est_sl = (bo_lvl - est_risk) if is_long else (bo_lvl + est_risk)
+    dist_bo = abs(bo_lvl - curr_price)
+    return {
+        "state": "waiting_breakout",
+        "engine": "btc_squeeze",
+        "direction": d1_bias,
+        "squeeze_active": sq_recent,
+        "squeeze_now": sq_now,
+        "entry": round(bo_lvl, decimals),
+        "init_sl": round(est_sl, decimals),
+        "trailing_sl": round(est_sl, decimals),
+        "risk_size": round(est_risk, 1),
+        "open_r": 0.0,
+        "dist_to_breakout": round(dist_bo, 1),
+        "dist_atr": round(dist_bo / curr_atr, 2) if curr_atr > 0 else 99.0,
+        "created_at": dates[last_closed_idx].strftime("%Y-%m-%d %H:%M"),
+        "breakout_level": round(bo_lvl, decimals),
+        "atr_4h": round(curr_atr, 2),
+        "dc30_hi_line": hi_pts,
+        "dc30_lo_line": lo_pts,
+        "dc15_trail_line": trail_pts,
+        "unit": "b.",
+    }
+
+
+# ==============================================================================
 # 5. TOFÍK STRATEGIE (POUZE BTC, US100/NQ=F, XAU): DXY KOMPAS + 1H/4H ABSORPCE
 # ==============================================================================
 def fetch_dxy_compass(force_refresh: bool = False) -> dict | None:
@@ -1386,30 +1653,34 @@ def analyze_ticker(symbol: str, refresh: bool = Query(False)):
     df_4h = resample_ohlcv_4h(df_1h, ny_close=is_ny_close) if not df_1h.empty else pd.DataFrame()
     liq = compute_liquidity_levels(df_daily, symbol=symbol, decimals=decimals, include_monthly=is_tofik)
 
-    # Nastavení S&D / Donchian podle ověřené strategie P4 Aktivní 4H + 1D Hybrid
+    # Nastavení S&D / Donchian / Squeeze podle ověřené strategie P4 Aktivní 4H + 1D Hybrid
     if strategy_mode == "us100_vol_sd":
         default_sl_buf = 0.20
         vol_mult_4h = 1.2
         req_fvg_4h = False
         req_bos_4h = False
+        tp_r_4h = US100_TP_R
         default_tf = "4h"
-    elif strategy_mode == "xau_donchian":
+    elif strategy_mode in {"xau_donchian", "btc_squeeze"}:
         default_sl_buf = 0.0
         vol_mult_4h = 0.0
         req_fvg_4h = False
         req_bos_4h = False
+        tp_r_4h = 2.0
         default_tf = "4h"
     elif is_4h_fb_pair:
         default_sl_buf = 0.0
         vol_mult_4h = 0.0
         req_fvg_4h = True
         req_bos_4h = True
+        tp_r_4h = 2.0
         default_tf = "4h"
     else:
         default_sl_buf = 0.0
         vol_mult_4h = 0.0
         req_fvg_4h = False
         req_bos_4h = False
+        tp_r_4h = 2.0
         default_tf = "1d" if strategy_mode == "fx_p4" else "4h"
 
     zones_4h = detect_fresh_sd_zones(
@@ -1417,19 +1688,28 @@ def analyze_ticker(symbol: str, refresh: bool = Query(False)):
         sl_buffer=default_sl_buf, min_vol_mult=vol_mult_4h, d1_bias=d1_bias,
         max_age_days=MAX_ZONE_AGE_DAYS_4H,
         require_fvg=req_fvg_4h, require_bos=req_bos_4h,
+        tp_r=tp_r_4h,
     )
     zones_1d = detect_fresh_sd_zones(
         df_daily, symbol=symbol, decimals=decimals, timeframe="1D",
         sl_buffer=0.20 if strategy_mode == "us100_vol_sd" else 0.0,
         min_vol_mult=0.0, d1_bias=d1_bias,
         max_age_days=MAX_ZONE_AGE_DAYS_1D,
+        tp_r=US100_TP_R if strategy_mode == "us100_vol_sd" else 2.0,
     )
     tl_4h = detect_toritrades_4h_trendline(df_4h, symbol=symbol, decimals=decimals)
-    a_plus = bool(tl_4h and tl_4h.get("bias_dir") == d1_bias)
+    d1_ema50_bias = compute_d1_ema50_bias(df_daily, ny_close=is_ny_close)
+    primary_zones = zones_4h if default_tf == "4h" else zones_1d
+    primary_zone = primary_zones["demand"] if d1_bias == "LONG" else primary_zones["supply"]
+    a_plus = _is_sd_a_plus(primary_zone, d1_ema50_bias) if strategy_mode not in {"xau_donchian", "btc_squeeze"} else False
 
     donchian_4h = (
         detect_donchian_setup(df_4h, df_daily, d1_bias=d1_bias, decimals=decimals, entry_lb=30, exit_lb=15, atr_sl_mult=2.0)
-        if strategy_mode == "xau_donchian" else None
+        if strategy_mode == "xau_donchian"
+        else (
+            detect_btc_squeeze_setup(df_4h, df_daily, d1_bias=d1_bias, decimals=decimals, sl_atr_mult=2.0, trail_atr_mult=3.0)
+            if strategy_mode == "btc_squeeze" else None
+        )
     )
 
     tofik_data = None
@@ -1864,6 +2144,85 @@ def _discord_webhook_edit_url(webhook_url: str, message_id: str) -> str:
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, clean_path, urllib.parse.urlencode(q), ""))
 
 
+def _dir_dot(direction: str | None) -> str:
+    return "🟢" if str(direction or "").upper() in {"LONG", "BUY"} else "🔴"
+
+
+def _estimate_ftmo_lot(
+    key: str,
+    entry: float | None,
+    sl: float | None,
+    price_map: dict[str, float] | None = None,
+    risk_usd: float = RECOMMENDED_RISK_USD,
+) -> tuple[float | None, float | None]:
+    """
+    Odhad velikosti pozice (v lotech, krok 0.01) pro FTMO při cílovém riziku risk_usd ($50):
+      - FX (6 znaků): 1 lot = 100 000 jednotek, převod quote měny do USD z živých kurzů Majorů
+      - XAUUSD: 1 lot = 100 oz ($100 za 1.00 bod)
+      - US100.CASH / BTCUSD: 1 lot = 1 kontrakt ($1 za 1.00 bod)
+    """
+    if entry is None or sl is None:
+        return None, None
+    try:
+        e_f = float(entry)
+        sl_f = float(sl)
+        sl_dist = abs(e_f - sl_f)
+    except (TypeError, ValueError):
+        return None, None
+    if not (math.isfinite(sl_dist) and sl_dist > 0):
+        return None, None
+
+    k = str(key or "").upper().strip()
+    pm = price_map or {}
+    risk_per_lot_usd: float | None = None
+
+    if k == "XAUUSD":
+        risk_per_lot_usd = sl_dist * 100.0
+    elif k == "US100.CASH" or k.startswith("US100") or k == "BTCUSD":
+        risk_per_lot_usd = sl_dist * 1.0
+    elif len(k) == 6 and k.isalpha():
+        base, quote = k[:3], k[3:]
+        quote_to_usd: float | None = None
+        if quote == "USD":
+            quote_to_usd = 1.0
+        elif pm.get(f"USD{quote}") and float(pm[f"USD{quote}"]) > 0:
+            quote_to_usd = 1.0 / float(pm[f"USD{quote}"])
+        elif pm.get(f"{quote}USD") and float(pm[f"{quote}USD"]) > 0:
+            quote_to_usd = float(pm[f"{quote}USD"])
+        elif base == "USD" and e_f > 0:
+            quote_to_usd = 1.0 / e_f
+        if quote_to_usd is not None and math.isfinite(quote_to_usd) and quote_to_usd > 0:
+            risk_per_lot_usd = sl_dist * 100_000.0 * quote_to_usd
+
+    if risk_per_lot_usd is None or not (math.isfinite(risk_per_lot_usd) and risk_per_lot_usd > 0):
+        return None, None
+
+    raw_lots = float(risk_usd) / risk_per_lot_usd
+    est_lots = max(0.01, round(raw_lots, 2))
+    actual_risk = round(est_lots * risk_per_lot_usd, 1)
+    return est_lots, actual_risk
+
+
+def _format_lot_lines(item: dict) -> tuple[str | None, str | None]:
+    lots = item.get("est_lots")
+    if lots is None:
+        return None, None
+    try:
+        lots_f = float(lots)
+    except (TypeError, ValueError):
+        return None, None
+    if not (math.isfinite(lots_f) and lots_f > 0):
+        return None, None
+    lot_s = f"{lots_f:.2f}"
+    actual_r = item.get("est_lot_risk_usd")
+    if lots_f <= 0.01 and actual_r is not None and float(actual_r) > float(RECOMMENDED_RISK_USD) * 1.15:
+        lbl = f"Lot (min ~${int(round(float(actual_r)))})"
+    else:
+        lbl = f"Lot (~${int(RECOMMENDED_RISK_USD)})"
+    esc = html.escape
+    return f"{lbl}: `{lot_s}`", f"{esc(lbl)}: <code>{esc(lot_s)}</code>"
+
+
 def _format_poi_lines(lim: dict, decimals: int) -> tuple[str, str]:
     """Vrátí (discord_line, tg_html_line) pro protější POI s cenou, nebo ('', '') pokud POI není nebo je 1:2R."""
     rr_val = lim.get("rr_to_poi")
@@ -1898,14 +2257,58 @@ def _parse_utc_ts(val: object) -> pd.Timestamp | None:
         return None
 
 
-def _active_slot_counts(active_trades_iter) -> tuple[int, bool]:
-    """Vrátí (počet aktivních pozic v limitu FX+US, zda běží XAUUSD Donchian)."""
+def _is_trailing_mode(mode: str | None) -> bool:
+    return str(mode or "") in {"xau_donchian", "btc_squeeze"}
+
+
+def _trade_tp_r(item: dict) -> float:
+    """Vrátí cílové R pro TP (3.0 pro US100.CASH, 2.0 pro FX; případně odvozeno z Entry/SL/TP)."""
+    if isinstance(item, dict):
+        if item.get("tp_r") is not None:
+            try:
+                v = float(item["tp_r"])
+                if math.isfinite(v) and v > 0:
+                    return round(v, 1)
+            except (TypeError, ValueError):
+                pass
+        if item.get("entry") is not None and item.get("sl") is not None and item.get("tp") is not None:
+            try:
+                r_dist = abs(float(item["entry"]) - float(item["sl"]))
+                if r_dist > 0:
+                    return round(abs(float(item["tp"]) - float(item["entry"])) / r_dist, 1)
+            except (TypeError, ValueError):
+                pass
+        if item.get("mode") == "us100_vol_sd" or str(item.get("key") or "").upper() == "US100.CASH":
+            return float(US100_TP_R)
+    return 2.0
+
+
+def _fmt_r_int_or_dec(val: float) -> str:
+    return f"{int(round(val))}" if abs(val - round(val)) < 0.05 else f"{val:.1f}"
+
+
+def _slot_suffix(has_xau: bool, has_btc: bool) -> str:
+    parts = []
+    if XAU_SEPARATE_SLOT and has_xau:
+        parts.append("XAU")
+    if BTC_SEPARATE_SLOT and has_btc:
+        parts.append("BTC")
+    return (" + " + " + ".join(parts)) if parts else ""
+
+
+def _active_slot_counts(active_trades_iter) -> tuple[int, bool, bool]:
+    """Vrátí (počet aktivních pozic v limitu FX+US, zda běží XAUUSD Donchian, zda běží BTCUSD Squeeze)."""
     items = list(active_trades_iter)
-    if not XAU_SEPARATE_SLOT:
-        return len(items), False
-    sd_cnt = sum(1 for t in items if t.get("mode") != "xau_donchian")
     has_xau = any(t.get("mode") == "xau_donchian" for t in items)
-    return sd_cnt, has_xau
+    has_btc = any(t.get("mode") == "btc_squeeze" for t in items)
+    sd_cnt = sum(
+        1 for t in items
+        if not (
+            (XAU_SEPARATE_SLOT and t.get("mode") == "xau_donchian")
+            or (BTC_SEPARATE_SLOT and t.get("mode") == "btc_squeeze")
+        )
+    )
+    return sd_cnt, has_xau, has_btc
 
 
 def _zone_conflicts_with_trade(zone: dict, trade: dict) -> bool:
@@ -1919,7 +2322,7 @@ def _zone_conflicts_with_trade(zone: dict, trade: dict) -> bool:
     t_key = str(trade.get("key") or "")
     if not z_key or z_key != t_key:
         return False
-    if zone.get("mode") == "xau_donchian" or trade.get("mode") == "xau_donchian":
+    if _is_trailing_mode(zone.get("mode")) or _is_trailing_mode(trade.get("mode")):
         return False
     try:
         z_entry = float(zone["entry"])
@@ -1953,10 +2356,10 @@ def _is_pair_in_sl_cooldown(
 
 
 def _normalize_r_tracker(raw: object) -> dict:
-    base = {"FX": 0.0, "XAU": 0.0, "US": 0.0, "recorded_trade_ids": []}
+    base = {"FX": 0.0, "XAU": 0.0, "US": 0.0, "BTC": 0.0, "recorded_trade_ids": []}
     if not isinstance(raw, dict):
         return base
-    for k in ("FX", "XAU", "US"):
+    for k in ("FX", "XAU", "US", "BTC"):
         try:
             base[k] = round(float(raw.get(k, 0.0) or 0.0), 2)
         except (TypeError, ValueError):
@@ -1970,6 +2373,8 @@ def _r_bucket_for_trade(item: dict) -> str:
     key = str(item.get("key") or "").upper()
     if mode == "xau_donchian" or key == "XAUUSD":
         return "XAU"
+    if mode == "btc_squeeze" or key == "BTCUSD":
+        return "BTC"
     if mode == "us100_vol_sd" or key == "US100.CASH":
         return "US"
     return "FX"
@@ -1990,8 +2395,9 @@ def _compute_total_r_summary(r_tracker: dict | None) -> dict:
     fx = round(BACKTEST_BASE_R["FX"] + rt["FX"], 1)
     xau = round(BACKTEST_BASE_R["XAU"] + rt["XAU"], 1)
     us = round(BACKTEST_BASE_R["US"] + rt["US"], 1)
-    total = round(fx + xau + us, 1)
-    return {"total": total, "FX": fx, "XAU": xau, "US": us}
+    btc = round(BACKTEST_BASE_R["BTC"] + rt["BTC"], 1)
+    total = round(fx + xau + us + btc, 1)
+    return {"total": total, "FX": fx, "XAU": xau, "US": us, "BTC": btc}
 
 
 def format_pinned_dashboard(limits: list[dict], active_trades: list[dict] | None = None) -> dict:
@@ -2014,13 +2420,24 @@ def format_pinned_dashboard(limits: list[dict], active_trades: list[dict] | None
     active_list.sort(key=lambda t: str(t.get("opened_at") or ""))
     price_by_key = {str(x.get("key")): float(x["price"]) for x in limits if x.get("key") and x.get("price") is not None}
     xau = next((x for x in limits if x.get("mode") == "xau_donchian"), None)
+    btc = next((x for x in limits if x.get("mode") == "btc_squeeze"), None)
 
     for tr in active_list:
         t_key = str(tr.get("key") or "")
-        if tr.get("mode") == "xau_donchian" and xau is not None and xau.get("zone_id") == tr.get("zone_id"):
-            tr["sl"] = xau.get("trailing_sl") or xau.get("sl") or tr.get("sl")
-            tr["trailing_sl"] = tr["sl"]
-            tr["open_r"] = xau.get("open_r", tr.get("open_r", 0.0))
+        t_mode = tr.get("mode")
+        trail_src = xau if t_mode == "xau_donchian" else (btc if t_mode == "btc_squeeze" else None)
+        if _is_trailing_mode(t_mode) and trail_src is not None and trail_src.get("zone_id") == tr.get("zone_id"):
+            raw_sl = trail_src.get("trailing_sl") or trail_src.get("sl")
+            cur_sl = tr.get("trailing_sl") if tr.get("trailing_sl") is not None else tr.get("sl")
+            if raw_sl is not None and cur_sl is not None:
+                is_long_x = tr.get("direction") == "LONG"
+                best_sl = max(float(cur_sl), float(raw_sl)) if is_long_x else min(float(cur_sl), float(raw_sl))
+                tr["sl"] = best_sl
+                tr["trailing_sl"] = best_sl
+            elif raw_sl is not None:
+                tr["sl"] = float(raw_sl)
+                tr["trailing_sl"] = float(raw_sl)
+            tr["open_r"] = trail_src.get("open_r", tr.get("open_r", 0.0))
         elif t_key in price_by_key and tr.get("entry") is not None and tr.get("sl") is not None:
             cp = price_by_key[t_key]
             entry_f = float(tr["entry"])
@@ -2029,14 +2446,14 @@ def format_pinned_dashboard(limits: list[dict], active_trades: list[dict] | None
                 r_live = ((cp - entry_f) / risk_f) if tr.get("direction") == "LONG" else ((entry_f - cp) / risk_f)
                 tr["open_r"] = round(r_live, 2)
 
-    sd_active_count, has_xau_active = _active_slot_counts(active_list)
+    sd_active_count, has_xau_active, has_btc_active = _active_slot_counts(active_list)
     at_max = sd_active_count >= MAX_CONCURRENT_POSITIONS
     active_keys = {str(t.get("key") or "") for t in active_list if t.get("key")}
 
     sd_limits = sorted(
         [
             x for x in limits
-            if x.get("mode") != "xau_donchian"
+            if not _is_trailing_mode(x.get("mode"))
             and x.get("zone_id") not in perm_deleted_set
             and not _is_pair_in_sl_cooldown(str(x.get("key") or ""), cooldown_map, now_utc)[0]
             and not (SAME_PAIR_LOCK and any(_zone_conflicts_with_trade(x, tr) for tr in active_list))
@@ -2048,8 +2465,8 @@ def format_pinned_dashboard(limits: list[dict], active_trades: list[dict] | None
     tg_sections: list[str] = [f"<b>{esc(title)}</b>\nUpdated: <code>{esc(ts_short)}</code>"]
     dc_sections: list[str] = [f"Updated: `{ts_short}`"]
 
-    xau_tag = " + XAU" if (XAU_SEPARATE_SLOT and has_xau_active) else ""
-    act_hdr = f"ACTIVE TRADES ({sd_active_count}/{MAX_CONCURRENT_POSITIONS}{xau_tag}{' MAX' if at_max else ''}):"
+    slot_sfx = _slot_suffix(has_xau_active, has_btc_active)
+    act_hdr = f"ACTIVE TRADES ({sd_active_count}/{MAX_CONCURRENT_POSITIONS}{slot_sfx}{' MAX' if at_max else ''}):"
     if not active_list:
         tg_sections.append(f"<b>{esc(act_hdr)}</b>\n<i>None</i>")
         dc_sections.append(f"**{act_hdr}**\n*None*")
@@ -2059,34 +2476,36 @@ def format_pinned_dashboard(limits: list[dict], active_trades: list[dict] | None
         for idx, tr in enumerate(active_list, start=1):
             t_dec = int(tr.get("decimals", 5) or 5)
             t_key = str(tr.get("key") or "")
-            is_dc = tr.get("mode") == "xau_donchian"
-            t_side = str(tr.get("direction") or "") if is_dc else ("BUY" if tr.get("direction") == "LONG" else "SELL")
+            is_tr = _is_trailing_mode(tr.get("mode"))
+            t_side = str(tr.get("direction") or "") if is_tr else ("BUY" if tr.get("direction") == "LONG" else "SELL")
+            t_dot = _dir_dot(tr.get("direction"))
+            t_badge = "🟠" if tr.get("mode") == "btc_squeeze" else "🟡"
             t_r = float(tr.get("open_r", 0.0) or 0.0)
             t_entry = f"{float(tr['entry']):.{t_dec}f}"
-            t_sl_val = tr.get("trailing_sl") if (is_dc and tr.get("trailing_sl") is not None) else tr.get("sl")
+            t_sl_val = tr.get("trailing_sl") if (is_tr and tr.get("trailing_sl") is not None) else tr.get("sl")
             t_sl = f"{float(t_sl_val):.{t_dec}f}" if t_sl_val is not None else "—"
             prefix = "" if idx == 1 else "\n"
-            if is_dc:
+            if is_tr:
                 act_tg_lines.append(
-                    f"{prefix}<b>{idx}. {esc(t_key)} {esc(t_side)}</b> (<code>{t_r:+.1f}R</code>)\n"
+                    f"{prefix}<b>{idx}. {t_badge} {t_dot} {esc(t_key)} {esc(t_side)}</b> (<code>{t_r:+.1f}R</code>)\n"
                     f"Entry: <code>{esc(t_entry)}</code>\n"
                     f"Trail SL: <code>{esc(t_sl)}</code>"
                 )
                 act_dc_lines.append(
-                    f"{prefix}**{idx}. {t_key} {t_side}** (`{t_r:+.1f}R`)\n"
+                    f"{prefix}**{idx}. {t_badge} {t_dot} {t_key} {t_side}** (`{t_r:+.1f}R`)\n"
                     f"Entry: `{t_entry}`\n"
                     f"Trail SL: `{t_sl}`"
                 )
             else:
                 t_tp = f"{float(tr['tp']):.{t_dec}f}" if tr.get("tp") is not None else "—"
                 act_tg_lines.append(
-                    f"{prefix}<b>{idx}. {esc(t_key)} {esc(t_side)}</b> (<code>{t_r:+.1f}R</code>)\n"
+                    f"{prefix}<b>{idx}. {t_dot} {esc(t_key)} {esc(t_side)}</b> (<code>{t_r:+.1f}R</code>)\n"
                     f"Entry: <code>{esc(t_entry)}</code>\n"
                     f"SL: <code>{esc(t_sl)}</code>\n"
                     f"TP: <code>{esc(t_tp)}</code>"
                 )
                 act_dc_lines.append(
-                    f"{prefix}**{idx}. {t_key} {t_side}** (`{t_r:+.1f}R`)\n"
+                    f"{prefix}**{idx}. {t_dot} {t_key} {t_side}** (`{t_r:+.1f}R`)\n"
                     f"Entry: `{t_entry}`\n"
                     f"SL: `{t_sl}`\n"
                     f"TP: `{t_tp}`"
@@ -2097,24 +2516,55 @@ def format_pinned_dashboard(limits: list[dict], active_trades: list[dict] | None
     if xau is not None and "XAUUSD" not in active_keys:
         x_dec = int(xau.get("decimals", 2) or 2)
         x_dir = str(xau.get("direction", ""))
+        x_dot = _dir_dot(x_dir)
         x_entry = f"{float(xau['entry']):.{x_dec}f}"
         x_sl = f"{float(xau['sl']):.{x_dec}f}"
+        x_lot_dc, x_lot_tg = _format_lot_lines(xau)
+        x_lot_tg_s = f"\n{x_lot_tg}" if x_lot_tg else ""
+        x_lot_dc_s = f"\n{x_lot_dc}" if x_lot_dc else ""
         if xau.get("donchian_state") != "active_trend":
             tg_sections.append(
-                f"<b>XAUUSD:</b>\n"
-                f"Waiting for 4H Close {esc(x_dir)}\n"
+                f"<b>🟡 XAUUSD:</b>\n"
+                f"Waiting for 4H Close {x_dot} {esc(x_dir)}\n"
                 f"Entry: <code>{esc(x_entry)}</code>\n"
-                f"SL: <code>{esc(x_sl)}</code>"
+                f"SL: <code>{esc(x_sl)}</code>{x_lot_tg_s}"
             )
             dc_sections.append(
-                f"**XAUUSD:**\n"
-                f"Waiting for 4H Close {x_dir}\n"
+                f"**🟡 XAUUSD:**\n"
+                f"Waiting for 4H Close {x_dot} {x_dir}\n"
                 f"Entry: `{x_entry}`\n"
-                f"SL: `{x_sl}`"
+                f"SL: `{x_sl}`{x_lot_dc_s}"
             )
         else:
-            tg_sections.append("<b>XAUUSD:</b>\nWaiting for next 4H setup")
-            dc_sections.append("**XAUUSD:**\nWaiting for next 4H setup")
+            tg_sections.append("<b>🟡 XAUUSD:</b>\nWaiting for next 4H setup")
+            dc_sections.append("**🟡 XAUUSD:**\nWaiting for next 4H setup")
+
+    if btc is not None and "BTCUSD" not in active_keys:
+        b_dec = int(btc.get("decimals", 2) or 2)
+        b_dir = str(btc.get("direction", ""))
+        b_dot = _dir_dot(b_dir)
+        b_entry = f"{float(btc['entry']):.{b_dec}f}"
+        b_sl = f"{float(btc['sl']):.{b_dec}f}"
+        b_lot_dc, b_lot_tg = _format_lot_lines(btc)
+        b_lot_tg_s = f"\n{b_lot_tg}" if b_lot_tg else ""
+        b_lot_dc_s = f"\n{b_lot_dc}" if b_lot_dc else ""
+        if btc.get("donchian_state") != "active_trend":
+            sq_lbl = "Squeeze ON · 4H Close" if btc.get("squeeze_active") else "Waiting Squeeze"
+            tg_sections.append(
+                f"<b>🟠 BTCUSD:</b>\n"
+                f"{esc(sq_lbl)} {b_dot} {esc(b_dir)}\n"
+                f"Entry: <code>{esc(b_entry)}</code>\n"
+                f"SL: <code>{esc(b_sl)}</code>{b_lot_tg_s}"
+            )
+            dc_sections.append(
+                f"**🟠 BTCUSD:**\n"
+                f"{sq_lbl} {b_dot} {b_dir}\n"
+                f"Entry: `{b_entry}`\n"
+                f"SL: `{b_sl}`{b_lot_dc_s}"
+            )
+        else:
+            tg_sections.append("<b>🟠 BTCUSD:</b>\nWaiting for next 4H squeeze")
+            dc_sections.append("**🟠 BTCUSD:**\nWaiting for next 4H squeeze")
 
     pend_hdr = f"PENDING LIMITS{' (MAX 4/4)' if at_max else ''}:"
     tg_body = "\n\n".join(tg_sections) + f"\n\n<b>{esc(pend_hdr)}</b>"
@@ -2122,11 +2572,11 @@ def format_pinned_dashboard(limits: list[dict], active_trades: list[dict] | None
 
     r_footer_tg = (
         f"\n\n<b>TOTAL R:</b> <code>{r_summary['total']:+.1f}R</code>\n"
-        f"<i>FX: {r_summary['FX']:+.1f}R · XAU: {r_summary['XAU']:+.1f}R · US: {r_summary['US']:+.1f}R</i>"
+        f"<i>FX: {r_summary['FX']:+.1f}R · XAU: {r_summary['XAU']:+.1f}R · US: {r_summary['US']:+.1f}R · BTC: {r_summary['BTC']:+.1f}R</i>"
     )
     r_footer_dc = (
         f"\n\n**TOTAL R:** `{r_summary['total']:+.1f}R`\n"
-        f"*FX: {r_summary['FX']:+.1f}R · XAU: {r_summary['XAU']:+.1f}R · US: {r_summary['US']:+.1f}R*"
+        f"*FX: {r_summary['FX']:+.1f}R · XAU: {r_summary['XAU']:+.1f}R · US: {r_summary['US']:+.1f}R · BTC: {r_summary['BTC']:+.1f}R*"
     )
 
     if not sd_limits:
@@ -2141,12 +2591,18 @@ def format_pinned_dashboard(limits: list[dict], active_trades: list[dict] | None
         for idx, lim in enumerate(sd_limits, start=1):
             dec = int(lim.get("decimals", 5) or 5)
             side = "BUY" if lim.get("direction") == "LONG" else "SELL"
+            dot = _dir_dot(lim.get("direction"))
             key = str(lim.get("key", ""))
             star = " ⭐" if lim.get("a_plus") else ""
+            hot = " 🔥" if float(lim.get("distance_atr", 99.0)) <= 0.8 else ""
 
             entry_s = f"{float(lim['entry']):.{dec}f}"
             sl_s = f"{float(lim['sl']):.{dec}f}"
             tp_s = f"{float(lim['tp']):.{dec}f}" if lim.get("tp") is not None else "—"
+
+            lot_dc_line, lot_tg_line = _format_lot_lines(lim)
+            lot_tg = f"\n{lot_tg_line}" if lot_tg_line else ""
+            lot_dc = f"\n{lot_dc_line}" if lot_dc_line else ""
 
             poi_dc_line, poi_tg_line = _format_poi_lines(lim, dec)
             poi_tg = f"\n{poi_tg_line}" if poi_tg_line else ""
@@ -2154,16 +2610,16 @@ def format_pinned_dashboard(limits: list[dict], active_trades: list[dict] | None
 
             sep = "\n" if idx == 1 else "\n\n"
             item_tg = (
-                f"{sep}<b>{idx}. {esc(key)} {side}{star}</b>\n"
+                f"{sep}<b>{idx}. {dot} {esc(key)} {side}{star}{hot}</b>\n"
                 f"Entry: <code>{esc(entry_s)}</code>\n"
                 f"SL: <code>{esc(sl_s)}</code>\n"
-                f"TP: <code>{esc(tp_s)}</code>{poi_tg}"
+                f"TP: <code>{esc(tp_s)}</code>{lot_tg}{poi_tg}"
             )
             item_dc = (
-                f"{sep}**{idx}. {key} {side}{star}**\n"
+                f"{sep}**{idx}. {dot} {key} {side}{star}{hot}**\n"
                 f"Entry: `{entry_s}`\n"
                 f"SL: `{sl_s}`\n"
-                f"TP: `{tp_s}`{poi_dc}"
+                f"TP: `{tp_s}`{lot_dc}{poi_dc}"
             )
 
             if tg_included == idx - 1 and (len(tg_body) + len(item_tg) + tg_reserve) <= 4000:
@@ -2352,11 +2808,16 @@ def _format_limit_alert_payload(lim: dict, kind: str, placed_count: int = 0) -> 
 
     is_long = lim.get("direction") == "LONG"
     side = "BUY" if is_long else "SELL"
-    star = " ⭐" if (lim.get("a_plus") and lim.get("mode") != "xau_donchian") else ""
+    dot = _dir_dot(lim.get("direction"))
+    is_trail = _is_trailing_mode(lim.get("mode"))
+    star = " ⭐" if (lim.get("a_plus") and not is_trail) else ""
     color = 0x10B981 if is_long else 0xF43F5E
+    lot_dc_line, lot_tg_line = _format_lot_lines(lim)
+    tp_r_lbl = f"TP (1:{_fmt_r_int_or_dec(_trade_tp_r(lim))}R)"
 
-    if lim.get("mode") == "xau_donchian":
-        title = f"{lim['key']} {lim['direction']}"
+    if is_trail:
+        badge = "🟠" if lim.get("mode") == "btc_squeeze" else "🟡"
+        title = f"{badge} {dot} {lim['key']} {lim['direction']}"
         plain_lines = [
             f"Entry: `{entry_s}`",
             f"SL: `{sl_s}`",
@@ -2366,23 +2827,29 @@ def _format_limit_alert_payload(lim: dict, kind: str, placed_count: int = 0) -> 
             f"Entry: <code>{esc(entry_s)}</code>",
             f"SL: <code>{esc(sl_s)}</code>",
         ]
+        if lot_dc_line:
+            plain_lines.append(lot_dc_line)
+            tg_lines.append(lot_tg_line)
         return title, plain_lines, "\n".join(tg_lines), color
 
     poi_dc_line, poi_tg_line = _format_poi_lines(lim, dec)
 
     if kind == "new":
-        title = f"🆕 {lim['key']} {side}{star}"
+        title = f"🆕 {dot} {lim['key']} {side}{star}"
         plain_lines = [
             f"Entry: `{entry_s}`",
             f"SL: `{sl_s}`",
-            f"TP (1:2R): `{tp_s}`",
+            f"{tp_r_lbl}: `{tp_s}`",
         ]
         tg_lines = [
             f"<b>{esc(title)}</b>",
             f"Entry: <code>{esc(entry_s)}</code>",
             f"SL: <code>{esc(sl_s)}</code>",
-            f"TP (1:2R): <code>{esc(tp_s)}</code>",
+            f"{esc(tp_r_lbl)}: <code>{esc(tp_s)}</code>",
         ]
+        if lot_dc_line:
+            plain_lines.append(lot_dc_line)
+            tg_lines.append(lot_tg_line)
         if poi_dc_line:
             plain_lines.append(poi_dc_line)
             tg_lines.append(poi_tg_line)
@@ -2390,18 +2857,21 @@ def _format_limit_alert_payload(lim: dict, kind: str, placed_count: int = 0) -> 
 
     # kind == "near"
     color = 0xF59E0B
-    title = f"🔥 NEAR LIMIT: {lim['key']} {side}{star}"
+    title = f"🔥 {dot} NEAR LIMIT: {lim['key']} {side}{star}"
     plain_lines = [
         f"Entry: `{entry_s}`",
         f"SL: `{sl_s}`",
-        f"TP (1:2R): `{tp_s}`",
+        f"{tp_r_lbl}: `{tp_s}`",
     ]
     tg_lines = [
         f"<b>{esc(title)}</b>",
         f"Entry: <code>{esc(entry_s)}</code>",
         f"SL: <code>{esc(sl_s)}</code>",
-        f"TP (1:2R): <code>{esc(tp_s)}</code>",
+        f"{esc(tp_r_lbl)}: <code>{esc(tp_s)}</code>",
     ]
+    if lot_dc_line:
+        plain_lines.append(lot_dc_line)
+        tg_lines.append(lot_tg_line)
     if poi_dc_line:
         plain_lines.append(poi_dc_line)
         tg_lines.append(poi_tg_line)
@@ -2413,7 +2883,7 @@ def _format_limit_alert_payload(lim: dict, kind: str, placed_count: int = 0) -> 
 def _compute_active_limits_with_meta(
     refresh: bool = False,
 ) -> tuple[list[dict], set[str], set[str], set[str], dict[str, dict]]:
-    items_to_scan = [item for item in WATCHLIST if item["mode"] != "btc_manual"]
+    items_to_scan = list(WATCHLIST)
     expected_keys: set[str] = set()
     for item in items_to_scan:
         key = item["key"]
@@ -2422,7 +2892,7 @@ def _compute_active_limits_with_meta(
             expected_keys.add(f"{key}|1D")
             if key in FX_4H_FB_PAIRS:
                 expected_keys.add(f"{key}|4H")
-        elif mode in {"us100_vol_sd", "xau_donchian"}:
+        elif mode in {"us100_vol_sd", "xau_donchian", "btc_squeeze"}:
             expected_keys.add(f"{key}|4H")
 
     def _load_pair(item: dict):
@@ -2461,9 +2931,8 @@ def _compute_active_limits_with_meta(
         price = float(ohlc_1h["Close"].iloc[-1]) if not ohlc_1h.empty else price_d1
         decimals = get_decimals(sym, price)
         d1_bias = compute_d1_ema200_bias(ohlc_d1, ny_close=is_ny_close)
+        d1_ema50_bias = compute_d1_ema50_bias(ohlc_d1, ny_close=is_ny_close)
         pip_mult, unit = get_pip_multiplier(sym)
-        tl_4h = detect_toritrades_4h_trendline(ohlc_4h, symbol=sym, decimals=decimals) if len(ohlc_4h) >= 40 else None
-        a_plus = bool(tl_4h and tl_4h.get("bias_dir") == d1_bias)
         market_context[key] = {
             "df": ohlc_4h if not ohlc_4h.empty else ohlc_d1,
             "df_1h": ohlc_1h,
@@ -2525,7 +2994,7 @@ def _compute_active_limits_with_meta(
                     "width": z1d["width"],
                     "unit": unit,
                     "sl_buffer_pct": 0,
-                    "a_plus": a_plus,
+                    "a_plus": _is_sd_a_plus(z1d, d1_ema50_bias),
                     "vol_confirmed": False,
                     "leg_vol_mult": z1d.get("leg_vol_mult"),
                     "corr_group": CORR_GROUPS.get(key),
@@ -2592,7 +3061,7 @@ def _compute_active_limits_with_meta(
                         "width": z4h["width"],
                         "unit": unit,
                         "sl_buffer_pct": 0,
-                        "a_plus": a_plus,
+                        "a_plus": _is_sd_a_plus(z4h, d1_ema50_bias),
                         "vol_confirmed": False,
                         "leg_vol_mult": z4h.get("leg_vol_mult"),
                         "corr_group": CORR_GROUPS.get(key),
@@ -2607,7 +3076,7 @@ def _compute_active_limits_with_meta(
                     })
 
         # ------------------------------------------------------------------
-        # C) US100.CASH SPOT: 4H Vol >= 1.2× + S&D + 1D EMA200 (SL +20%, 2R)
+        # C) US100.CASH SPOT: 4H Vol >= 1.2× + S&D + 1D EMA200 (SL +20%, 3R)
         # ------------------------------------------------------------------
         elif mode == "us100_vol_sd" and len(ohlc_4h) >= 35:
             fetched_keys.add(f"{key}|4H")
@@ -2623,6 +3092,7 @@ def _compute_active_limits_with_meta(
                 ohlc_4h, symbol=sym, decimals=decimals, timeframe="4H",
                 sl_buffer=0.20, min_vol_mult=1.2, d1_bias=d1_bias,
                 max_age_days=MAX_ZONE_AGE_DAYS_4H,
+                tp_r=US100_TP_R,
             )
             for az in sd_4h.get("all_aligned_zones", []):
                 all_valid_ids.add(f"{key}|4H_VOL|{az['type']}|{az['created_at']}|{float(az['proximal']):.{decimals}f}")
@@ -2639,7 +3109,7 @@ def _compute_active_limits_with_meta(
                     "group": item["group"],
                     "mode": "us100_vol_sd",
                     "timeframe": "4H",
-                    "strategy_label": "4H Vol 1.2× S&D",
+                    "strategy_label": "4H Vol 1.2× S&D 3R",
                     "order_type": "BUY LIMIT" if z["type"] == "DEMAND" else "SELL LIMIT",
                     "direction": z["direction"],
                     "d1_bias": d1_bias,
@@ -2648,6 +3118,7 @@ def _compute_active_limits_with_meta(
                     "distal": z["distal"],
                     "sl": z["sl"],
                     "tp": z["tp_2r"],
+                    "tp_r": float(US100_TP_R),
                     "tp_poi": z.get("tp_poi"),
                     "rr_to_poi": z.get("rr_to_poi"),
                     "decimals": decimals,
@@ -2658,7 +3129,7 @@ def _compute_active_limits_with_meta(
                     "width": z["width"],
                     "unit": unit,
                     "sl_buffer_pct": 20,
-                    "a_plus": a_plus,
+                    "a_plus": _is_sd_a_plus(z, d1_ema50_bias),
                     "vol_confirmed": True,
                     "leg_vol_mult": z.get("leg_vol_mult"),
                     "corr_group": None,
@@ -2732,7 +3203,7 @@ def _compute_active_limits_with_meta(
                     "width": dc["risk_size"],
                     "unit": unit,
                     "sl_buffer_pct": 0,
-                    "a_plus": a_plus,
+                    "a_plus": False,
                     "vol_confirmed": False,
                     "leg_vol_mult": None,
                     "corr_group": None,
@@ -2746,6 +3217,92 @@ def _compute_active_limits_with_meta(
                     "near_zone": bool((not is_active) and dist_atr <= 0.8),
                     "suppress_new_alert": not is_active,
                 })
+
+        # ------------------------------------------------------------------
+        # E) BTCUSD SPOT: 4H BB/KC SQUEEZE + 3×ATR CHANDELIER TRAILING + 1D EMA200
+        # ------------------------------------------------------------------
+        elif mode == "btc_squeeze" and len(ohlc_4h) >= 55:
+            fetched_keys.add(f"{key}|4H")
+            market_context[f"{key}|4H"] = {
+                "df": ohlc_4h,
+                "df_1h": ohlc_1h,
+                "df_5m": ohlc_5m,
+                "d1_bias": d1_bias,
+                "price": price,
+                "decimals": decimals,
+            }
+            sq = detect_btc_squeeze_setup(ohlc_4h, ohlc_d1, d1_bias=d1_bias, decimals=decimals, sl_atr_mult=2.0, trail_atr_mult=3.0)
+            if sq:
+                is_active = sq["state"] == "active_trend"
+                if is_active:
+                    bo_ts = sq.get("breakout_at") or sq["created_at"]
+                    zid = f"{key}|4H|SQUEEZE_ACTIVE|{sq['direction']}|{bo_ts}"
+                    dist_raw = abs(price - sq["trailing_sl"])
+                    dist_atr = round(dist_raw / sq["atr_4h"], 2) if sq["atr_4h"] > 0 else 0.0
+                    order_type = f"AKTIVNÍ {sq['direction']} ({sq['open_r']:+.1f}R)"
+                else:
+                    zid = f"{key}|4H|SQUEEZE_WAIT|{sq['direction']}"
+                    dist_raw = sq["dist_to_breakout"]
+                    dist_atr = sq["dist_atr"]
+                    sq_pfx = "SQUEEZE ON" if sq.get("squeeze_active") else "ČEKÁ SQUEEZE"
+                    order_type = f"{sq_pfx} ({sq['direction']})"
+
+                all_valid_ids.add(zid)
+                limits.append({
+                    "zone_id": zid,
+                    "key": key,
+                    "yf": sym,
+                    "group": item["group"],
+                    "mode": "btc_squeeze",
+                    "donchian_state": sq["state"],
+                    "squeeze_active": bool(sq.get("squeeze_active", False)),
+                    "timeframe": "4H",
+                    "strategy_label": "4H BB/KC Squeeze",
+                    "order_type": order_type,
+                    "direction": sq["direction"],
+                    "d1_bias": d1_bias,
+                    "price": round(price, decimals),
+                    "entry": sq["entry"],
+                    "distal": sq["init_sl"],
+                    "sl": sq["trailing_sl"] if is_active else sq["init_sl"],
+                    "trailing_sl": sq["trailing_sl"],
+                    "tp": None,
+                    "tp_poi": None,
+                    "rr_to_poi": None,
+                    "open_r": sq.get("open_r", 0.0),
+                    "decimals": decimals,
+                    "distance": round(dist_raw * pip_mult, 1),
+                    "distance_pct": round((dist_raw / price) * 100.0, 2) if price > 0 else 0.0,
+                    "distance_atr": dist_atr,
+                    "risk_size": sq["risk_size"],
+                    "width": sq["risk_size"],
+                    "unit": unit,
+                    "sl_buffer_pct": 0,
+                    "a_plus": False,
+                    "vol_confirmed": False,
+                    "leg_vol_mult": None,
+                    "corr_group": None,
+                    "created_at": sq["created_at"],
+                    "bars_ago": sq.get("bars_in_trade", 0),
+                    "age_days": None,
+                    "days_left": None,
+                    "expires_at": None,
+                    "max_age_days": None,
+                    "is_fresh_24h": bool(is_active and sq.get("bars_in_trade", 99) <= 6),
+                    "near_zone": bool((not is_active) and sq.get("squeeze_active") and dist_atr <= 0.8),
+                    "suppress_new_alert": not is_active,
+                })
+
+    price_map = {
+        k: float(v["price"])
+        for k, v in market_context.items()
+        if "|" not in k and isinstance(v, dict) and v.get("price") is not None
+    }
+    for lim in limits:
+        sl_for_lot = lim.get("distal") if (_is_trailing_mode(lim.get("mode")) and lim.get("distal") is not None) else lim.get("sl")
+        est_l, est_r = _estimate_ftmo_lot(lim.get("key", ""), lim.get("entry"), sl_for_lot, price_map=price_map)
+        lim["est_lots"] = est_l
+        lim["est_lot_risk_usd"] = est_r
 
     limits.sort(key=lambda x: (0 if x.get("donchian_state") == "active_trend" else 1, x["distance_atr"], x["distance_pct"]))
     return limits, fetched_keys, all_valid_ids, expected_keys, market_context
@@ -2953,11 +3510,12 @@ def _evaluate_sd_trade_status(trade: dict, market_ctx: dict | None) -> dict:
             "exit_utc": exit_ts.strftime("%Y-%m-%d %H:%M:%S") if exit_ts is not None else None,
         }
     if outcome == "tp_hit":
+        tp_r_val = _trade_tp_r(trade)
         return {
             "closed": True,
             "outcome": "tp_hit",
-            "closed_r": 2.0,
-            "open_r": 2.0,
+            "closed_r": tp_r_val,
+            "open_r": tp_r_val,
             "price": curr_price,
             "exit_utc": exit_ts.strftime("%Y-%m-%d %H:%M:%S") if exit_ts is not None else None,
         }
@@ -2983,7 +3541,7 @@ def _classify_disappeared_zone(
       - 'expired': zóna vypršela (50 d. pro 4H / 180 d. pro 1D) bez aktivace -> zrušit limit
       - 'invalidated': zóna přestala platit bez aktivace (např. změna 1D EMA200 trendu) -> zrušit limit
     """
-    if info.get("mode") == "xau_donchian":
+    if _is_trailing_mode(info.get("mode")):
         return {"reason": "invalidated", "detail": "stop_hit", "sl_touched": True, "tp_touched": False, "first_hit_utc": None}
 
     df = market_ctx.get("df") if market_ctx else None
@@ -3134,6 +3692,7 @@ def _format_digest_event_block(kind: str, item: dict) -> tuple[str, list[str], s
     key = str(item.get("key") or "").strip()
     direction = _infer_zone_direction(str(item.get("zone_id") or ""), item) or "LONG"
     side = "BUY" if direction == "LONG" else "SELL"
+    dot = _dir_dot(direction)
 
     if kind in {"new", "near"}:
         lim_payload = {
@@ -3146,19 +3705,24 @@ def _format_digest_event_block(kind: str, item: dict) -> tuple[str, list[str], s
         return _format_limit_alert_payload(lim_payload, kind)
 
     if kind == "tp_hit":
-        title = f"TP HIT (+2R): {key} {side}".strip()
+        r_hit = float(item.get("closed_r") if item.get("closed_r") is not None else _trade_tp_r(item))
+        r_str = _fmt_r_int_or_dec(r_hit)
+        title = f"✅ TP HIT (+{r_str}R): {dot} {key} {side}".strip()
         return title, [], f"<b>{esc(title)}</b>", 0x10B981
 
     if kind == "sl_hit":
-        title = f"SL HIT (-1R): {key} {side}".strip()
+        title = f"❌ SL HIT (-1R): {dot} {key} {side}".strip()
         return title, [], f"<b>{esc(title)}</b>", 0xEF4444
 
     if kind == "stop_hit":
         r_val = float(item.get("closed_r", 0.0) or 0.0)
         dir_lbl = str(item.get("direction") or direction).upper()
-        title = f"{key or 'XAUUSD'} {dir_lbl}".strip()
-        plain = [f"STOP HIT (*{r_val:+.1f}R*)"]
-        tg_html = f"<b>{esc(title)}</b>\nSTOP HIT (<i>{r_val:+.1f}R</i>)"
+        x_dot = _dir_dot(dir_lbl)
+        t_badge = "🟠" if (item.get("mode") == "btc_squeeze" or key == "BTCUSD") else "🟡"
+        s_ico = "✅" if r_val >= 0 else "⚠️"
+        title = f"{t_badge} {x_dot} {key or 'XAUUSD'} {dir_lbl}".strip()
+        plain = [f"{s_ico} STOP HIT (*{r_val:+.1f}R*)"]
+        tg_html = f"<b>{esc(title)}</b>\n{s_ico} STOP HIT (<i>{r_val:+.1f}R</i>)"
         return title, plain, tg_html, (0x10B981 if r_val >= 0 else 0xF59E0B)
 
     if kind == "trailing_update":
@@ -3166,7 +3730,9 @@ def _format_digest_event_block(kind: str, item: dict) -> tuple[str, list[str], s
         new_s = f"{float(item['trailing_sl']):.{dec}f}"
         open_r = float(item.get("open_r", 0.0) or 0.0)
         dir_lbl = str(item.get("direction") or direction).upper()
-        title = f"{key or 'XAUUSD'} {dir_lbl}:"
+        x_dot = _dir_dot(dir_lbl)
+        t_badge = "🟠" if (item.get("mode") == "btc_squeeze" or key == "BTCUSD") else "🟡"
+        title = f"{t_badge} {x_dot} {key or 'XAUUSD'} {dir_lbl}:"
         plain = ["Move SL", f"`{prev_s}` → `{new_s}`", f"*{open_r:+.1f}R*"]
         tg_html = (
             f"<b>{esc(title)}</b>\n"
@@ -3180,9 +3746,11 @@ def _format_digest_event_block(kind: str, item: dict) -> tuple[str, list[str], s
     sl_txt = f"{float(item['sl']):.{dec}f}" if item.get("sl") is not None else "—"
     tp_val = item.get("tp")
     tp_txt = f"{float(tp_val):.{dec}f}" if tp_val is not None else None
+    tp_r_lbl = f"TP (1:{_fmt_r_int_or_dec(_trade_tp_r(item))}R)"
+    lot_dc_line, lot_tg_line = _format_lot_lines(item)
 
     if kind == "activated":
-        title = f"ACTIVATED: {key} {side}".strip()
+        title = f"🎯 ACTIVATED: {dot} {key} {side}".strip()
         plain = [f"Entry: `{e_txt}`", f"SL: `{sl_txt}`"]
         tg_lines = [
             f"<b>{esc(title)}</b>",
@@ -3190,24 +3758,27 @@ def _format_digest_event_block(kind: str, item: dict) -> tuple[str, list[str], s
             f"SL: <code>{esc(sl_txt)}</code>",
         ]
         if tp_txt is not None:
-            plain.append(f"TP (1:2R): `{tp_txt}`")
-            tg_lines.append(f"TP (1:2R): <code>{esc(tp_txt)}</code>")
+            plain.append(f"{tp_r_lbl}: `{tp_txt}`")
+            tg_lines.append(f"{esc(tp_r_lbl)}: <code>{esc(tp_txt)}</code>")
+        if lot_dc_line:
+            plain.append(lot_dc_line)
+            tg_lines.append(lot_tg_line)
         return title, plain, "\n".join(tg_lines), 0x0EA5E9
 
     if kind == "locked":
-        title = f"LOCKED: {key} {side}".strip()
+        title = f"🔒 LOCKED: {dot} {key} {side}".strip()
         plain = [f"Entry: `{e_txt}`", "Delete Limit"]
         tg_html = f"<b>{esc(title)}</b>\nEntry: <code>{esc(e_txt)}</code>\nDelete Limit"
         return title, plain, tg_html, 0xF59E0B
 
     if kind == "expired":
-        title = f"EXPIRED: {key} {side}".strip()
+        title = f"⏳ EXPIRED: {dot} {key} {side}".strip()
         plain = [f"Entry: `{e_txt}`", "Delete Limit"]
         tg_html = f"<b>{esc(title)}</b>\nEntry: <code>{esc(e_txt)}</code>\nDelete Limit"
         return title, plain, tg_html, 0xEF4444
 
     # kind == "invalidated"
-    title = f"INVALIDATED: {key} {side}".strip()
+    title = f"⚠️ INVALIDATED: {dot} {key} {side}".strip()
     plain = [f"Entry: `{e_txt}`", "Delete Limit"]
     tg_html = f"<b>{esc(title)}</b>\nEntry: <code>{esc(e_txt)}</code>\nDelete Limit"
     return title, plain, tg_html, 0xF59E0B
@@ -3381,7 +3952,7 @@ def _sync_limits_and_alerts_impl(
                     known.pop(old_z, None)
             ign_init = _dedup_ordered_ids(st.get("ignored_trade_ids", []))
             for lim in limits:
-                if lim.get("mode") == "xau_donchian" and lim.get("donchian_state") == "active_trend":
+                if _is_trailing_mode(lim.get("mode")) and lim.get("donchian_state") == "active_trend":
                     ign_init = _append_notified_id(ign_init, lim["zone_id"])
             st["ignored_trade_ids"] = ign_init
             st["notified_pending"] = []
@@ -3436,27 +4007,39 @@ def _sync_limits_and_alerts_impl(
         for zid in ordered_active_ids:
             tr = active_trades[zid]
             t_key = str(tr.get("key") or zid.split("|", 1)[0])
-            if tr.get("mode") == "xau_donchian":
-                xau_lim = limits_by_id.get(zid)
-                if xau_lim is not None and xau_lim.get("donchian_state") == "active_trend":
-                    new_trail = float(xau_lim["trailing_sl"])
+            if _is_trailing_mode(tr.get("mode")):
+                tr_lim = limits_by_id.get(zid)
+                tr_mode = str(tr.get("mode") or "")
+                tr_fetched_tok = f"{t_key}|4H"
+                min_move_step = 50.0 if tr_mode == "btc_squeeze" else 0.50
+                if tr_lim is not None and tr_lim.get("donchian_state") == "active_trend":
+                    raw_trail = float(tr_lim["trailing_sl"])
+                    cur_trail = tr.get("trailing_sl")
+                    if cur_trail is None:
+                        cur_trail = tr.get("sl")
+                    is_long = tr.get("direction") == "LONG"
+                    if cur_trail is not None:
+                        cur_trail_f = float(cur_trail)
+                        # Trailing SL se smí posouvat výhradně příznivým směrem (nikdy zpět)
+                        new_trail = max(cur_trail_f, raw_trail) if is_long else min(cur_trail_f, raw_trail)
+                    else:
+                        new_trail = raw_trail
                     prev_trail = tr.get("last_notified_trailing_sl")
                     if prev_trail is None:
-                        prev_trail = tr.get("trailing_sl") or tr.get("sl")
+                        prev_trail = cur_trail
                         if prev_trail is not None:
                             tr["last_notified_trailing_sl"] = float(prev_trail)
                     tr["sl"] = new_trail
                     tr["trailing_sl"] = new_trail
-                    tr["open_r"] = xau_lim.get("open_r", tr.get("open_r", 0.0))
-                    tr["price"] = xau_lim.get("price", tr.get("price"))
+                    tr["open_r"] = tr_lim.get("open_r", tr.get("open_r", 0.0))
+                    tr["price"] = tr_lim.get("price", tr.get("price"))
                     if was_initialized and prev_trail is not None:
                         prev_trail_f = float(prev_trail)
-                        is_long = tr.get("direction") == "LONG"
-                        moved_fav = (new_trail >= prev_trail_f + 0.50) if is_long else (new_trail <= prev_trail_f - 0.50)
+                        moved_fav = (new_trail >= prev_trail_f + min_move_step) if is_long else (new_trail <= prev_trail_f - min_move_step)
                         if moved_fav:
                             tr["last_notified_trailing_sl"] = new_trail
                             new_events.append(("trailing_update", {**tr, "prev_trailing_sl": prev_trail_f}))
-                elif "XAUUSD|4H" in fetched_keys:
+                elif tr_fetched_tok in fetched_keys:
                     entry_f = float(tr.get("entry") or 0.0)
                     init_sl_f = float(tr.get("init_sl") if tr.get("init_sl") is not None else (tr.get("sl") or entry_f))
                     exit_sl_f = float(tr.get("trailing_sl") if tr.get("trailing_sl") is not None else init_sl_f)
@@ -3504,10 +4087,10 @@ def _sync_limits_and_alerts_impl(
         for zid in list(known.keys()):
             if zid in valid_ids or zid in active_trades:
                 continue
-            if "DONCHIAN_WAIT" in zid:
+            if "DONCHIAN_WAIT" in zid or "SQUEEZE_WAIT" in zid:
                 known.pop(zid, None)
                 continue
-            if "DONCHIAN_ACTIVE" in zid:
+            if "DONCHIAN_ACTIVE" in zid or "SQUEEZE_ACTIVE" in zid:
                 # Pokud byla v active_trades, uzavřel ji Krok 1; jinak šlo o ignorovaný/blokovaný trend
                 known.pop(zid, None)
                 continue
@@ -3537,31 +4120,42 @@ def _sync_limits_and_alerts_impl(
             else:
                 non_activated_disappeared.append((zid, kinfo, cls))
 
-        # Nový XAUUSD 4H Donchian průraz
+        # Nový XAUUSD 4H Donchian nebo BTCUSD 4H BB/KC Squeeze průraz
+        btc_seeded_before = bool(st.get("btc_squeeze_seeded", False))
         for lim in limits:
-            if lim.get("mode") == "xau_donchian" and lim.get("donchian_state") == "active_trend":
+            if _is_trailing_mode(lim.get("mode")) and lim.get("donchian_state") == "active_trend":
                 xzid = lim["zone_id"]
                 if xzid in active_trades or xzid in ignored_ids or xzid in blocked_ids:
                     continue
-                if not was_initialized:
+                is_stale_first_btc = (
+                    lim.get("mode") == "btc_squeeze"
+                    and (not btc_seeded_before)
+                    and int(lim.get("bars_ago", 0) or 0) > 2
+                )
+                if (not was_initialized) or is_stale_first_btc:
                     ignored_list = _append_notified_id(ignored_list, xzid)
                     ignored_ids.add(xzid)
                 else:
                     hit_sort = str(lim.get("created_at") or now_utc_str)
                     candidate_activations.append((hit_sort, xzid, lim, None))
+        if "BTCUSD|4H" in fetched_keys:
+            st["btc_squeeze_seeded"] = True
 
         candidate_activations.sort(key=lambda x: x[0])
 
         for hit_sort, zid, cinfo, cls in candidate_activations:
             c_key = str(cinfo.get("key") or zid.split("|", 1)[0])
-            is_dc = cinfo.get("mode") == "xau_donchian"
+            c_mode = str(cinfo.get("mode") or "")
+            is_dc = _is_trailing_mode(c_mode)
             active_keys_now = {str(t.get("key") or "") for t in active_trades.values()}
-            sd_active_now, has_xau_now = _active_slot_counts(active_trades.values())
+            sd_active_now, has_xau_now, has_btc_now = _active_slot_counts(active_trades.values())
             hit_ts_now = _parse_utc_ts(hit_sort) or pd.Timestamp(now_utc)
             in_sl_cd = (not is_dc) and _is_pair_in_sl_cooldown(c_key, pair_sl_cooldown_until, hit_ts_now)[0]
 
-            if is_dc and XAU_SEPARATE_SLOT:
+            if c_mode == "xau_donchian" and XAU_SEPARATE_SLOT:
                 can_open = not has_xau_now
+            elif c_mode == "btc_squeeze" and BTC_SEPARATE_SLOT:
+                can_open = not has_btc_now
             else:
                 can_open = (
                     sd_active_now < MAX_CONCURRENT_POSITIONS
@@ -3585,10 +4179,13 @@ def _sync_limits_and_alerts_impl(
             # Pokud S&D obchod ve stejném kontrolním okně rovnou zasáhl i SL nebo TP, slot hned zase uvolnit
             if (not is_dc) and cls is not None and (cls.get("sl_touched") or cls.get("tp_touched")):
                 known.pop(zid, None)
-                item_act = {"zone_id": zid, **cinfo}
+                pm_act = {k: float(v["price"]) for k, v in market_context.items() if "|" not in k and isinstance(v, dict) and v.get("price") is not None}
+                el_a, er_a = _estimate_ftmo_lot(c_key, cinfo.get("entry"), cinfo.get("sl"), price_map=pm_act)
+                tp_r_act = _trade_tp_r(cinfo)
+                item_act = {"zone_id": zid, **cinfo, "tp_r": tp_r_act, "est_lots": el_a, "est_lot_risk_usd": er_a}
                 if cls.get("sl_touched") and SAME_PAIR_SL_COOLDOWN_HOURS > 0:
                     _set_sl_cooldown(c_key, hit_ts_now)
-                _record_closed_trade_r(r_tracker, zid, item_act, -1.0 if cls.get("sl_touched") else 2.0)
+                _record_closed_trade_r(r_tracker, zid, item_act, -1.0 if cls.get("sl_touched") else tp_r_act)
                 if cfg.get("notify_activated", True):
                     new_events.append(("activated", item_act))
                     if cls.get("sl_touched"):
@@ -3597,18 +4194,18 @@ def _sync_limits_and_alerts_impl(
                             sl_ev["cooldown_hours"] = int(SAME_PAIR_SL_COOLDOWN_HOURS)
                         new_events.append(("sl_hit", sl_ev))
                     else:
-                        new_events.append(("tp_hit", {**item_act, "closed_r": 2.0}))
+                        new_events.append(("tp_hit", {**item_act, "closed_r": tp_r_act}))
                 continue
 
-            # Otevřít nový aktivní obchod (FX+US 1/4..4/4 nebo samostatný XAUUSD slot)
+            # Otevřít nový aktivní obchod (FX+US 1/4..4/4 nebo samostatný XAUUSD / BTCUSD slot)
             direction = _infer_zone_direction(zid, cinfo) or "LONG"
             if is_dc:
                 active_trades[zid] = {
                     "zone_id": zid,
                     "key": c_key,
-                    "mode": "xau_donchian",
+                    "mode": c_mode,
                     "timeframe": "4H",
-                    "strategy_label": cinfo.get("strategy_label", "4H Donchian 30/15"),
+                    "strategy_label": cinfo.get("strategy_label", "4H BB/KC Squeeze" if c_mode == "btc_squeeze" else "4H Donchian 30/15"),
                     "direction": direction,
                     "order_type": cinfo.get("order_type", f"ACTIVE {direction}"),
                     "entry": float(cinfo["entry"]),
@@ -3656,16 +4253,18 @@ def _sync_limits_and_alerts_impl(
                     "entry_hit_utc": hit_sort,
                 }
                 if cfg.get("notify_activated", True):
-                    new_events.append(("activated", {"zone_id": zid, **cinfo}))
+                    pm_act = {k: float(v["price"]) for k, v in market_context.items() if "|" not in k and isinstance(v, dict) and v.get("price") is not None}
+                    el_a, er_a = _estimate_ftmo_lot(c_key, entry_f, sl_f, price_map=pm_act)
+                    new_events.append(("activated", {"zone_id": zid, **cinfo, "est_lots": el_a, "est_lot_risk_usd": er_a}))
 
-            sd_after_open, _ = _active_slot_counts(active_trades.values())
+            sd_after_open, _, _ = _active_slot_counts(active_trades.values())
 
             # Pravidlo kolize: pro FX+US trvale smazat jen zóny B [Entry..SL] zasahující do [SL..TP] aktivního A
             if (not is_dc) and SAME_PAIR_LOCK:
                 opened_tr = active_trades[zid]
                 candidate_other_ids = (set(known.keys()) | set(limits_by_id.keys()) | set(notified_pending)) - {zid}
                 for ozid in list(candidate_other_ids):
-                    if ozid in active_trades or ozid in perm_deleted_ids or "DONCHIAN" in ozid:
+                    if ozid in active_trades or ozid in perm_deleted_ids or "DONCHIAN" in ozid or "SQUEEZE" in ozid:
                         continue
                     okinfo = limits_by_id.get(ozid) or known.get(ozid) or {}
                     if not _zone_conflicts_with_trade(okinfo, opened_tr):
@@ -3688,11 +4287,11 @@ def _sync_limits_and_alerts_impl(
                 hit_max_now = True
                 notified_pending.clear()
                 for kzid, kdata in known.items():
-                    if "DONCHIAN" not in kzid and kzid not in active_trades:
+                    if "DONCHIAN" not in kzid and "SQUEEZE" not in kzid and kzid not in active_trades:
                         kdata["new_alert_sent"] = False
 
         # Expirace a zneplatnění – posílat Delete Limit POUZE na limity, které byly skutečně ohlášeny skupině
-        sd_cnt_pre_inv, _ = _active_slot_counts(active_trades.values())
+        sd_cnt_pre_inv, _, _ = _active_slot_counts(active_trades.values())
         for zid, kinfo, cls in non_activated_disappeared:
             known.pop(zid, None)
             was_notified_to_group = zid in notified_pending
@@ -3732,7 +4331,7 @@ def _sync_limits_and_alerts_impl(
             mctx = market_context.get(fetched_token)
             expired_now = (
                 _is_zone_expired(meta, now_utc, df=mctx["df"] if mctx else None)
-                if meta.get("mode") != "xau_donchian"
+                if not _is_trailing_mode(meta.get("mode"))
                 else False
             )
             if (zid not in terminal_notified) and (not expired_now) and (fetched_token not in fetched_keys):
@@ -3788,7 +4387,7 @@ def _sync_limits_and_alerts_impl(
             active_list_now = list(active_trades.values())
             for lim in limits:
                 lzid = lim["zone_id"]
-                if lim.get("mode") == "xau_donchian" or lzid in active_trades or lzid in perm_deleted_ids:
+                if _is_trailing_mode(lim.get("mode")) or lzid in active_trades or lzid in perm_deleted_ids:
                     continue
                 if any(_zone_conflicts_with_trade(lim, tr) for tr in active_list_now):
                     was_notified_lim = lzid in notified_pending
@@ -3801,21 +4400,21 @@ def _sync_limits_and_alerts_impl(
                     inv_list = _append_notified_id(inv_list, lzid)
                     inv_notified.add(lzid)
                     terminal_notified.add(lzid)
-                    sd_tmp_cnt, _ = _active_slot_counts(active_trades.values())
+                    sd_tmp_cnt, _, _ = _active_slot_counts(active_trades.values())
                     if was_initialized and was_notified_lim and sd_tmp_cnt < MAX_CONCURRENT_POSITIONS:
                         new_events.append(("locked", {"zone_id": lzid, **lim}))
 
         # Trvale smazané zóny odebrat z aktuálního seznamu platných limitů
         limits = [lim for lim in limits if lim["zone_id"] not in perm_deleted_ids]
 
-        sd_active_now, has_xau_now = _active_slot_counts(active_trades.values())
+        sd_active_now, has_xau_now, has_btc_now = _active_slot_counts(active_trades.values())
         at_max_cap = sd_active_now >= MAX_CONCURRENT_POSITIONS
         active_trade_list = list(active_trades.values())
         max_alert_atr = float(cfg.get("max_alert_atr", MAX_ALERT_ATR_DISTANCE) or MAX_ALERT_ATR_DISTANCE)
 
         for lim in limits:
             zid = lim["zone_id"]
-            is_dc = lim.get("mode") == "xau_donchian"
+            is_dc = _is_trailing_mode(lim.get("mode"))
             lim["is_placed"] = (zid in placed) or (zid in active_trades)
             lim["is_active_trade"] = zid in active_trades
             grp = lim.get("corr_group")
@@ -3930,7 +4529,7 @@ def _sync_limits_and_alerts_impl(
                     queued_events.append((str(entry[0]), dict(entry[1])))
 
         all_events_to_send = queued_events + new_events
-        sd_active_count_now, has_xau_active_now = _active_slot_counts(active_trades.values())
+        sd_active_count_now, has_xau_active_now, has_btc_active_now = _active_slot_counts(active_trades.values())
         active_count_now = sd_active_count_now
         total_active_count_now = len(active_trades)
         active_trades_list = sorted(active_trades.values(), key=lambda t: str(t.get("opened_at") or ""))
@@ -4030,10 +4629,12 @@ def _sync_limits_and_alerts_impl(
         "near_count": sum(1 for x in limits if x["near_zone"]),
         "active_trades_count": active_count_now,
         "xau_active_count": 1 if has_xau_active_now else 0,
+        "btc_active_count": 1 if has_btc_active_now else 0,
         "total_active_trades_count": total_active_count_now,
         "placed_count": active_count_now,
         "max_positions": MAX_CONCURRENT_POSITIONS,
         "xau_separate_slot": XAU_SEPARATE_SLOT,
+        "btc_separate_slot": BTC_SEPARATE_SLOT,
         "sl_cooldown_hours": SAME_PAIR_SL_COOLDOWN_HOURS,
         "risk_usd": RECOMMENDED_RISK_USD,
         "stale_count": len(stale_placed),
@@ -4171,7 +4772,7 @@ def api_close_active_trade(req: CloseTradeRequest):
         st = _load_state_unlocked()
         active_trades = st.setdefault("active_trades", {})
         removed = active_trades.pop(req.zone_id, None)
-        if "DONCHIAN_ACTIVE" in req.zone_id:
+        if "DONCHIAN_ACTIVE" in req.zone_id or "SQUEEZE_ACTIVE" in req.zone_id:
             st["ignored_trade_ids"] = _append_notified_id(st.get("ignored_trade_ids", []), req.zone_id)
         _save_state_unlocked(st)
     return {"ok": True, "zone_id": req.zone_id, "closed": removed is not None}

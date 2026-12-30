@@ -42,8 +42,8 @@
           </optgroup>
           <optgroup label="TOFÍK · Zlato, Nasdaq, BTC">
             <option value="XAUUSD">XAUUSD · 4H Donchian 30/15</option>
-            <option value="US100.CASH">US100.CASH · 4H Vol S&amp;D</option>
-            <option value="BTCUSD">BTCUSD · Manuální</option>
+            <option value="US100.CASH">US100.CASH · 4H Vol S&amp;D 3R</option>
+            <option value="BTCUSD">BTCUSD · 4H BB/KC Squeeze</option>
           </optgroup>
         </select>
       </div>
@@ -84,7 +84,7 @@
           <div class="flex flex-wrap items-center gap-2">
             <h2 id="strategyChartTitle" class="text-base font-semibold text-sky-400">Strategický graf &amp; Setup</h2>
             <span id="strategyModeBadge" class="px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-800 text-slate-300"></span>
-            <span id="aPlusBadge" class="hidden px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/25 border border-amber-400/70 text-amber-200">⭐ A+ Konfluence (D1 + 4H TL)</span>
+            <span id="aPlusBadge" class="hidden px-2 py-0.5 rounded text-[11px] font-bold bg-amber-500/25 border border-amber-400/70 text-amber-200">⭐ A+ Konfluence (Vol ≥ 1.2× + 1D EMA50)</span>
           </div>
 
           <!-- Přepínače TF, směru, SL bufferu a vrstev -->
@@ -175,7 +175,7 @@
         <div class="flex flex-wrap justify-between items-center gap-3">
           <div>
             <h2 class="text-lg font-semibold text-amber-300">P4 Aktivní 4H + 1D Hybrid (seřazeno od nejbližší ceny)</h2>
-            <p class="text-xs text-slate-400">Dukascopy Spot (FTMO/OANDA NY-Close 23:00) · 20 FX 1D S&amp;D (SL 0 %, 180 d.) + 7 FX 4H FVG+BOS (SL 0 %, 50 d.) + XAU 4H Donchian 30/15 + US100 4H Vol 1.2× S&amp;D (SL +20 %) · <strong>Risk Guard 4+1:</strong> $50 · Max. 4 FX+US (+ XAU zvlášť) · Trvalé smazání kolize B[Entry..SL] v A[SL..TP] · 4h SL cooldown</p>
+            <p class="text-xs text-slate-400">Dukascopy Spot (FTMO/OANDA NY-Close 23:00) · 20 FX 1D S&amp;D (SL 0 %, 180 d.) + 7 FX 4H FVG+BOS (SL 0 %, 50 d.) + XAU 4H Donchian 30/15 + US100 4H Vol 1.2× S&amp;D (SL +20 %, TP 3R) + BTC 4H BB/KC Squeeze (3×ATR Trail) · <strong>Risk Guard 4+1+1:</strong> $50 · Max. 4 FX+US (+ XAU + BTC zvlášť) · Trvalé smazání kolize B[Entry..SL] v A[SL..TP] · 4h SL cooldown</p>
           </div>
           <div class="flex flex-wrap items-center gap-2 text-xs">
             <div class="inline-flex rounded-lg bg-slate-800 p-0.5">
@@ -648,7 +648,8 @@
       const width = Math.abs(zone.proximal - zone.distal);
       const sl = isLong ? (zone.distal - bufRatio * width) : (zone.distal + bufRatio * width);
       const risk = Math.abs(zone.entry - sl);
-      const tp2r = isLong ? (zone.entry + 2.0 * risk) : (zone.entry - 2.0 * risk);
+      const tpMult = Number(zone.tp_r || 2.0);
+      const tp2r = isLong ? (zone.entry + tpMult * risk) : (zone.entry - tpMult * risk);
       const mult = isForex ? (symbol.includes("JPY") ? 100 : 10000) : 1;
       let rrToPoi = null;
       if (oppZone && risk > 0) {
@@ -659,6 +660,7 @@
         ...zone,
         sl: Number(sl.toFixed(dec)),
         tp_2r: Number(tp2r.toFixed(dec)),
+        tp_r: tpMult,
         risk_size: Math.round(risk * mult * 10) / 10,
         tp_poi: oppZone ? oppZone.entry : null,
         rr_to_poi: rrToPoi,
@@ -709,8 +711,9 @@
       const isTofik = Boolean(lastAnalyzeData.is_tofik);
       const isForex = lastAnalyzeData.symbol.endsWith("=X");
       const intraday = currentStrategyTf === "4h";
-      const isDonchianMode = (mode === "xau_donchian" && intraday);
-      const isSdMode = (mode === "fx_p4" || mode === "us100_vol_sd" || (mode === "xau_donchian" && !intraday));
+      const isDonchianMode = ((mode === "xau_donchian" || mode === "btc_squeeze") && intraday);
+      const isBtcSqueeze = (mode === "btc_squeeze");
+      const isSdMode = (mode === "fx_p4" || mode === "us100_vol_sd" || ((mode === "xau_donchian" || mode === "btc_squeeze") && !intraday));
 
       // Zobrazit/skrýt S&D ovládací prvky podle režimu trhu
       document.getElementById("sdControlsWrap").classList.toggle("hidden", !isSdMode);
@@ -733,16 +736,19 @@
       } else if (mode === "xau_donchian") {
         modeBadge.className = "px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-500/20 border border-amber-500/50 text-amber-200";
         modeBadge.innerHTML = `P4 · Zlato 4H Donchian 30/15 Trailing · <span class="${biasCls}">${biasTxt}</span>`;
+      } else if (mode === "btc_squeeze") {
+        modeBadge.className = "px-2 py-0.5 rounded text-[11px] font-semibold bg-orange-500/20 border border-orange-500/50 text-orange-200";
+        modeBadge.innerHTML = `P4 · BTC 4H BB/KC Squeeze + 3×ATR Trailing · <span class="${biasCls}">${biasTxt}</span>`;
       } else if (mode === "us100_vol_sd") {
         modeBadge.className = "px-2 py-0.5 rounded text-[11px] font-semibold bg-purple-500/20 border border-purple-500/50 text-purple-200";
-        modeBadge.innerHTML = `P4 · US100 4H Vol≥1.2× + S&amp;D (SL +20 %) · <span class="${biasCls}">${biasTxt}</span>`;
+        modeBadge.innerHTML = `P4 · US100 4H Vol≥1.2× + S&amp;D (SL +20 %, TP 3R) · <span class="${biasCls}">${biasTxt}</span>`;
       } else {
         modeBadge.className = "px-2 py-0.5 rounded text-[11px] font-semibold bg-purple-500/20 border border-purple-500/50 text-purple-200";
         modeBadge.innerHTML = `BTC Manuální Tofík (CVD v TradingView) · <span class="${biasCls}">${biasTxt}</span>`;
       }
 
       const aPlusEl = document.getElementById("aPlusBadge");
-      aPlusEl.classList.toggle("hidden", !(isAPlus && mode === "fx_p4"));
+      aPlusEl.classList.toggle("hidden", !(isAPlus && (mode === "fx_p4" || mode === "us100_vol_sd")));
 
       // Přepočet S&D zón s aktuálně zvoleným SL bufferem (0% / +10% / +30%)
       const bufRatio = currentSlBufferPct / 100.0;
@@ -897,18 +903,19 @@
       // Cenové linky setupu
       if (activeSdSetup) {
         const slLabel = currentSlBufferPct > 0 ? `SL (+${currentSlBufferPct}%)` : "SL (Distal)";
+        const tpNum = Number(activeSdSetup.tp_r || 2);
         candleSeries.createPriceLine({ price: activeSdSetup.entry, color: "#38bdf8", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid, axisLabelVisible: true, title: `${activeSdSetup.direction} LIMIT` });
         candleSeries.createPriceLine({ price: activeSdSetup.sl, color: "#f43f5e", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: slLabel });
-        candleSeries.createPriceLine({ price: activeSdSetup.tp_2r, color: "#10b981", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: "TP 1:2" });
+        candleSeries.createPriceLine({ price: activeSdSetup.tp_2r, color: "#10b981", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: `TP 1:${tpNum}` });
         if (activeSdSetup.tp_poi) {
           candleSeries.createPriceLine({ price: activeSdSetup.tp_poi, color: "#f59e0b", lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dotted, axisLabelVisible: true, title: `POI (${activeSdSetup.rr_to_poi ?? "?"}R)` });
         }
       } else if (isDonchianMode && donchian) {
         if (donchian.state === "active_trend") {
           candleSeries.createPriceLine({ price: donchian.entry, color: "#38bdf8", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid, axisLabelVisible: true, title: `PRŮRAZ ${donchian.direction}` });
-          candleSeries.createPriceLine({ price: donchian.trailing_sl, color: "#f59e0b", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: "TRAILING SL (15b)" });
+          candleSeries.createPriceLine({ price: donchian.trailing_sl, color: "#f59e0b", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: isBtcSqueeze ? "CHANDELIER SL (3×ATR)" : "TRAILING SL (15b)" });
         } else {
-          candleSeries.createPriceLine({ price: donchian.entry, color: "#38bdf8", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid, axisLabelVisible: true, title: donchian.direction === "LONG" ? "30b HIGH (4H Close)" : "30b LOW (4H Close)" });
+          candleSeries.createPriceLine({ price: donchian.entry, color: "#38bdf8", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid, axisLabelVisible: true, title: isBtcSqueeze ? (donchian.direction === "LONG" ? "KC/BB HIGH (4H Close)" : "KC/BB LOW (4H Close)") : (donchian.direction === "LONG" ? "30b HIGH (4H Close)" : "30b LOW (4H Close)") });
           candleSeries.createPriceLine({ price: donchian.init_sl, color: "#f43f5e", lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: "SL (2×ATR)" });
         }
       }
@@ -1012,6 +1019,7 @@
           ? `<span class="px-2 py-1 rounded bg-sky-500/20 text-sky-200 font-mono font-semibold">FVG + BOS ✓</span>`
           : "";
 
+        const tpNum = Number(activeSdSetup.tp_r || 2);
         orderBar.innerHTML = `
           <div class="flex flex-wrap items-center gap-2">
             ${dirBadge}
@@ -1019,7 +1027,7 @@
             ${counterTrendWarn}
             ${copyChip("Limit", activeSdSetup.entry.toFixed(dec), `(vzdál. ${activeSdSetup.distance} ${zones.unit})`, "text-sky-300")}
             ${copyChip(slTitle, activeSdSetup.sl.toFixed(dec), `(${activeSdSetup.risk_size} ${zones.unit})`, "text-rose-400")}
-            ${copyChip("TP 1:2", activeSdSetup.tp_2r.toFixed(dec), "(2R)", "text-emerald-400")}
+            ${copyChip(`TP 1:${tpNum}`, activeSdSetup.tp_2r.toFixed(dec), `(${tpNum}R)`, "text-emerald-400")}
             ${poiChip}
             ${volTag}
           </div>
@@ -1029,15 +1037,31 @@
         const isLong = donchian.direction === "LONG";
         if (donchian.state === "active_trend") {
           const rCls = donchian.open_r >= 0 ? "text-emerald-400" : "text-rose-400";
+          const engTitle = isBtcSqueeze ? "4H BB/KC SQUEEZE" : "4H DONCHIAN 30/15";
+          const trLbl = isBtcSqueeze ? "Chandelier SL (3×ATR)" : "Trailing SL (15b)";
+          const trDesc = isBtcSqueeze ? "Bez pevného TP · 3×ATR Chandelier po 4H close" : "Bez pevného TP · posouvej SL po 15-bar Low/High";
+          const instDesc = isBtcSqueeze ? "Risk $50 · Dukascopy Spot BTCUSD (24/7 UTC)" : "Risk $50 · Dukascopy Spot XAUUSD";
           orderBar.innerHTML = `
             <div class="flex flex-wrap items-center gap-2">
-              <span class="px-2 py-1 rounded ${isLong ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'} font-bold">🚀 4H DONCHIAN 30/15 AKTIVNÍ ${donchian.direction}</span>
+              <span class="px-2 py-1 rounded ${isLong ? 'bg-emerald-500/20 text-emerald-300' : 'bg-rose-500/20 text-rose-300'} font-bold">🚀 ${engTitle} AKTIVNÍ ${donchian.direction}</span>
               ${copyChip("Vstup průraz", donchian.entry.toFixed(dec), `(${donchian.created_at})`, "text-sky-300")}
-              ${copyChip("Trailing SL (15b)", donchian.trailing_sl.toFixed(dec), `(vzdál. ${donchian.dist_to_stop} b.)`, "text-amber-300")}
+              ${copyChip(trLbl, donchian.trailing_sl.toFixed(dec), `(vzdál. ${donchian.dist_to_stop} b.)`, "text-amber-300")}
               <span class="px-2.5 py-1.5 rounded-md bg-slate-900/90 border border-slate-700/80 font-mono">Otevřeno: <strong class="${rCls}">${donchian.open_r >= 0 ? '+' : ''}${donchian.open_r}R</strong></span>
-              <span class="text-slate-400">Bez pevného TP · posouvej SL po 15-bar Low/High</span>
+              <span class="text-slate-400">${trDesc}</span>
             </div>
-            <span class="text-[11px] text-slate-500">Risk $50 · Dukascopy Spot XAUUSD</span>
+            <span class="text-[11px] text-slate-500">${instDesc}</span>
+          `;
+        } else if (isBtcSqueeze) {
+          const sqTag = donchian.squeeze_active
+            ? `<span class="px-2 py-1 rounded bg-orange-500/25 border border-orange-400/70 text-orange-200 font-bold">🔥 SQUEEZE AKTIVNÍ · ČEKÁ 4H CLOSE (${donchian.direction})</span>`
+            : `<span class="px-2 py-1 rounded bg-slate-800 border border-slate-700 text-slate-300 font-bold">⏳ ČEKÁ NA BB/KC SQUEEZE (${donchian.direction})</span>`;
+          orderBar.innerHTML = `
+            <div class="flex flex-wrap items-center gap-2">
+              ${sqTag}
+              ${copyChip(isLong ? "KC/BB High (4H Close)" : "KC/BB Low (4H Close)", donchian.entry.toFixed(dec), `(vzdál. ${donchian.dist_to_breakout} b.)`, "text-sky-300")}
+              ${copyChip("Počáteční SL (2×ATR)", donchian.init_sl.toFixed(dec), `(${donchian.risk_size} b.)`, "text-rose-400")}
+            </div>
+            <span class="text-[11px] text-slate-500">Vstup po ZAVŘENÍ 4H UTC svíčky mimo KC+BB po předchozím BB/KC Squeeze · 3×ATR Chandelier Trail</span>
           `;
         } else {
           orderBar.innerHTML = `
@@ -1328,10 +1352,14 @@
 
       const kpiBase = shown;
       const activeTrades = limitsData.active_trades || [];
-      const placedAll = summary.active_trades_count ?? summary.placed_count ?? activeTrades.filter(t => t.mode !== "xau_donchian").length;
+      const placedAll = summary.active_trades_count ?? summary.placed_count ?? activeTrades.filter(t => t.mode !== "xau_donchian" && t.mode !== "btc_squeeze").length;
       const xauActiveCnt = summary.xau_active_count ?? activeTrades.filter(t => t.mode === "xau_donchian").length;
+      const btcActiveCnt = summary.btc_active_count ?? activeTrades.filter(t => t.mode === "btc_squeeze").length;
       const maxPos = summary.max_positions ?? 4;
-      const xauTag = xauActiveCnt > 0 ? " + XAU" : "";
+      const sepParts = [];
+      if (xauActiveCnt > 0) sepParts.push("XAU");
+      if (btcActiveCnt > 0) sepParts.push("BTC");
+      const xauTag = sepParts.length ? ` + ${sepParts.join(" + ")}` : "";
 
       document.getElementById("limStatTotal").textContent = `${summary.total ?? allLimits.length} (${summary.count_4h ?? 0}·4H / ${summary.count_1d ?? 0}·1D)`;
       document.getElementById("limStatNew").textContent = String(kpiBase.filter(x => x.is_new).length);
@@ -1349,7 +1377,7 @@
       } else {
         placedCard.className = "bg-slate-900 p-4 rounded-xl border border-sky-800/50";
         placedLabel.className = "text-xs text-sky-300";
-        placedLabel.textContent = `✅ Aktivní obchody (max. ${maxPos} FX+US + XAU)`;
+        placedLabel.textContent = `✅ Aktivní obchody (max. ${maxPos} FX+US + XAU + BTC)`;
         placedNum.className = "text-2xl font-bold font-mono text-sky-400 mt-1";
       }
 
@@ -1361,13 +1389,14 @@
         activeTitle.textContent = `📈 Běžící aktivní obchody (${placedAll}/${maxPos}${xauTag}):`;
         activeListEl.innerHTML = activeTrades.map(t => {
           const dec = t.decimals ?? 5;
+          const isTrail = t.mode === "xau_donchian" || t.mode === "btc_squeeze";
           const eTxt = t.entry != null ? Number(t.entry).toFixed(dec) : "—";
-          const slVal = (t.mode === "xau_donchian" && t.trailing_sl != null) ? t.trailing_sl : t.sl;
+          const slVal = (isTrail && t.trailing_sl != null) ? t.trailing_sl : t.sl;
           const slTxt = slVal != null ? Number(slVal).toFixed(dec) : "—";
-          const tpTxt = t.tp != null ? Number(t.tp).toFixed(dec) : "15b Trail";
+          const tpTxt = t.tp != null ? Number(t.tp).toFixed(dec) : (t.mode === "btc_squeeze" ? "3×ATR Trail" : "15b Trail");
           const rVal = Number(t.open_r || 0);
           const rCls = rVal >= 0 ? "text-emerald-300" : "text-rose-300";
-          const sideTxt = t.mode === "xau_donchian" ? (t.direction || "") : (t.direction === "LONG" ? "BUY" : "SELL");
+          const sideTxt = isTrail ? (t.direction || "") : (t.direction === "LONG" ? "BUY" : "SELL");
           return `
             <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-900/70 px-3 py-2 rounded-lg border border-sky-700/50">
               <div class="font-mono text-slate-100">
@@ -1449,21 +1478,24 @@
       tbody.innerHTML = shown.map(lim => {
         const dec = lim.decimals;
         const isLong = lim.direction === "LONG";
-        const isDonchian = lim.mode === "xau_donchian";
+        const isBtcSq = lim.mode === "btc_squeeze";
+        const isDonchian = lim.mode === "xau_donchian" || isBtcSq;
         const dirCls = isLong ? "bg-emerald-500/20 text-emerald-300 border-emerald-600/50" : "bg-rose-500/20 text-rose-300 border-rose-600/50";
         const entryStr = lim.entry.toFixed(dec);
         const slStr = lim.sl.toFixed(dec);
-        const tpStr = lim.tp != null ? lim.tp.toFixed(dec) : "15b Trail";
+        const tpStr = lim.tp != null ? lim.tp.toFixed(dec) : (isBtcSq ? "3×ATR Trail" : "15b Trail");
         const priceStr = lim.price.toFixed(dec);
         const tfStr = lim.timeframe || "4H";
 
         const stratBadgeCls = lim.mode === "xau_donchian"
           ? "bg-amber-500/20 text-amber-200 border-amber-500/50"
-          : (lim.mode === "us100_vol_sd"
-            ? "bg-purple-500/20 text-purple-200 border-purple-500/50"
-            : (lim.mode === "fx_4h_fb"
-              ? "bg-sky-500/20 text-sky-200 border-sky-500/50"
-              : "bg-emerald-500/15 text-emerald-300 border-emerald-600/40"));
+          : (isBtcSq
+            ? "bg-orange-500/20 text-orange-200 border-orange-500/50"
+            : (lim.mode === "us100_vol_sd"
+              ? "bg-purple-500/20 text-purple-200 border-purple-500/50"
+              : (lim.mode === "fx_4h_fb"
+                ? "bg-sky-500/20 text-sky-200 border-sky-500/50"
+                : "bg-emerald-500/15 text-emerald-300 border-emerald-600/40")));
         const stratPill = `<span class="px-1.5 py-0.5 rounded border text-[10px] font-bold ${stratBadgeCls}">${escapeHtml(lim.strategy_label || tfStr)}</span>`;
 
         // Vizuální ukazatel přiblížení (0 ATR = 100% plný bar, >= 4 ATR = 8%)
@@ -1479,7 +1511,7 @@
           ? `<span class="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-bold animate-pulse">🆕 NOVÉ</span>`
           : (lim.is_fresh_24h && !lim.is_placed ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-semibold">Čerstvé</span>` : "");
 
-        const aPlusPill = lim.a_plus && lim.mode !== "xau_donchian"
+        const aPlusPill = lim.a_plus && !isDonchian
           ? `<span class="px-1.5 py-0.5 rounded bg-amber-500/25 border border-amber-400/70 text-amber-200 text-[10px] font-bold">⭐ A+</span>`
           : "";
 
@@ -1511,7 +1543,7 @@
           </button>`;
 
         const fullTicket = isDonchian
-          ? `${lim.key} ${lim.order_type} | Entry: ${entryStr} | Trailing SL: ${slStr} | Výstup: 15-bar Trailing`
+          ? `${lim.key} ${lim.order_type} | Entry: ${entryStr} | Trailing SL: ${slStr} | Výstup: ${isBtcSq ? '3×ATR Chandelier Trail' : '15-bar Trailing'}`
           : `${lim.key} [${lim.strategy_label || tfStr}] ${lim.order_type} | Entry: ${entryStr} | SL: ${slStr} | TP: ${tpStr}`;
         const rowBg = lim.donchian_state === "active_trend" ? "bg-amber-950/25" : (lim.is_new ? "bg-amber-950/20" : (lim.is_placed ? "bg-sky-950/15" : ""));
         const zidEnc = encodeURIComponent(lim.zone_id);
@@ -1547,9 +1579,9 @@
 
             <td class="px-3 py-3 min-w-[300px] align-top">
               <div class="flex flex-wrap items-center gap-1.5">
-                ${copyBtn(isDonchian ? (lim.donchian_state === "active_trend" ? "Průraz" : "30b Close") : "Entry", entryStr, "text-sky-300")}
+                ${copyBtn(isDonchian ? (lim.donchian_state === "active_trend" ? "Průraz" : (isBtcSq ? "KC/BB Close" : "30b Close")) : "Entry", entryStr, "text-sky-300")}
                 ${copyBtn(isDonchian ? (lim.donchian_state === "active_trend" ? "Trail SL" : "SL 2×ATR") : ("SL" + (lim.sl_buffer_pct ? " +" + lim.sl_buffer_pct + "%" : "")), slStr, isDonchian && lim.donchian_state === "active_trend" ? "text-amber-300" : "text-rose-400")}
-                ${lim.tp != null ? copyBtn("TP", tpStr, "text-emerald-400") : `<span class="px-2 py-1 rounded bg-amber-500/15 border border-amber-500/40 font-mono text-[11px] text-amber-200">15b Trail</span>`}
+                ${lim.tp != null ? copyBtn("TP", tpStr, "text-emerald-400") : `<span class="px-2 py-1 rounded bg-amber-500/15 border border-amber-500/40 font-mono text-[11px] text-amber-200">${isBtcSq ? '3×ATR Trail' : '15b Trail'}</span>`}
                 <button data-copy="${escapeHtml(fullTicket)}" onclick="event.stopPropagation(); copyPrice(this)"
                   class="px-2 py-1 rounded bg-slate-800/80 hover:bg-slate-700 text-slate-300 text-[11px] transition" title="Kopírovat celý příkaz">
                   📋 Vše
@@ -1557,8 +1589,8 @@
               </div>
               <div class="text-[11px] font-mono text-slate-400 mt-1">
                 ${isDonchian
-                  ? `Riziko: ${lim.risk_size} b. · Risk $50 · 15-bar Trailing Stop`
-                  : `Riziko: ${lim.risk_size} ${escapeHtml(lim.unit)} · Risk $50 · TP 1:2R${lim.rr_to_poi ? ` (POI: ${lim.rr_to_poi}R)` : ""}`
+                  ? `Riziko: ${lim.risk_size} b. · Risk $50 · ${isBtcSq ? '3×ATR Chandelier Trail' : '15-bar Trailing Stop'}${lim.est_lots ? ` · ~${Number(lim.est_lots).toFixed(2)} lot` : ''}`
+                  : `Riziko: ${lim.risk_size} ${escapeHtml(lim.unit)} · Risk $50 · TP 1:${lim.tp_r || 2}R${lim.est_lots ? ` · ~${Number(lim.est_lots).toFixed(2)} lot` : ''}${lim.rr_to_poi ? ` (POI: ${lim.rr_to_poi}R)` : ""}`
                 }
               </div>
             </td>
@@ -1567,7 +1599,7 @@
               <div class="text-slate-200">${escapeHtml(lim.created_at)}</div>
               ${lim.days_left != null
                 ? `<div class="text-[11px] ${lim.days_left <= 7 ? 'text-rose-300 font-semibold' : 'text-slate-400'}">Stáří ${lim.age_days.toFixed(0)}/${lim.max_age_days || 50} d. · zbývá ${lim.days_left.toFixed(0)} d.${lim.days_left <= 7 ? ' ⏰' : ''}</div>`
-                : `<div class="text-[11px] text-amber-300/90">${isDonchian && lim.donchian_state === 'active_trend' ? `v trendu ${lim.bars_ago}× 4H sv.` : 'čeká na 30b průraz'}</div>`
+                : `<div class="text-[11px] text-amber-300/90">${isDonchian && lim.donchian_state === 'active_trend' ? `v trendu ${lim.bars_ago}× 4H sv.` : (isBtcSq ? (lim.squeeze_active ? 'squeeze aktivní 🔥' : 'čeká na BB/KC squeeze') : 'čeká na 30b průraz')}</div>`
               }
             </td>
 
