@@ -403,26 +403,6 @@
       "expires_at": "2027-02-18",
       "max_age_days": 50
     },
-    "BTCUSD|4H|SQUEEZE_ACTIVE|SHORT|2026-12-28 04:00": {
-      "first_seen": "2026-12-30 21:46:53",
-      "acked": true,
-      "new_alert_sent": true,
-      "last_notified_trailing_sl": 49689.94,
-      "key": "BTCUSD",
-      "mode": "btc_squeeze",
-      "timeframe": "4H",
-      "strategy_label": "4H BB/KC Squeeze",
-      "order_type": "AKTIVNÍ SHORT (-0.5R)",
-      "direction": "SHORT",
-      "entry": 47959.5,
-      "sl": 49689.94,
-      "trailing_sl": 49689.94,
-      "tp": null,
-      "decimals": 2,
-      "created_at": "2026-12-28 08:00",
-      "expires_at": null,
-      "max_age_days": null
-    },
     "CADJPY|1D|SUPPLY|2026-09-03|114.633": {
       "first_seen": "2026-12-30 22:01:44",
       "acked": false,
@@ -442,6 +422,26 @@
       "created_at": "2026-09-03",
       "expires_at": "2027-03-02",
       "max_age_days": 180
+    },
+    "BTCUSD|4H|SQUEEZE_WAIT|SHORT": {
+      "first_seen": "2026-12-30 22:16:51",
+      "acked": true,
+      "new_alert_sent": true,
+      "last_notified_trailing_sl": 48882.06,
+      "key": "BTCUSD",
+      "mode": "btc_squeeze",
+      "timeframe": "4H",
+      "strategy_label": "4H BB/KC Squeeze",
+      "order_type": "ČEKÁ SQUEEZE (SHORT)",
+      "direction": "SHORT",
+      "entry": 47337.63,
+      "sl": 48882.06,
+      "trailing_sl": 48882.06,
+      "tp": null,
+      "decimals": 2,
+      "created_at": "2026-12-30 16:00",
+      "expires_at": null,
+      "max_age_days": null
     }
   },
   "active_trades": {
@@ -458,8 +458,8 @@
       "sl": 1.08498,
       "trailing_sl": null,
       "tp": 1.05258,
-      "open_r": 1.34,
-      "price": 1.05976,
+      "open_r": 1.32,
+      "price": 1.05991,
       "decimals": 5,
       "opened_at": "2026-12-18 06:17:13",
       "opened_at_utc": "2026-12-18 06:17:13",
@@ -488,19 +488,19 @@
     }
   },
   "notified_pending": [
-    "AUDUSD|1D|SUPPLY|2026-12-10|0.65768",
-    "GBPUSD|4H_FB|SUPPLY|2026-12-29 14:00|1.27592",
-    "US100.CASH|4H_VOL|SUPPLY|2026-12-30 14:00|27732.68",
-    "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611",
     "EURGBP|1D|SUPPLY|2026-09-30|0.85705",
     "AUDCAD|1D|SUPPLY|2026-10-15|0.99225",
     "GBPAUD|1D|DEMAND|2026-11-05|1.92456",
-    "US100.CASH|4H_VOL|SUPPLY|2026-11-13 14:00|28196.62",
     "GBPCHF|1D|DEMAND|2026-07-06|1.07385",
+    "AUDUSD|1D|SUPPLY|2026-12-10|0.65768",
     "AUDJPY|1D|SUPPLY|2026-11-05|110.436",
     "EURJPY|1D|SUPPLY|2026-09-02|185.245",
+    "USDJPY|1D|DEMAND|2026-12-01|159.618",
+    "GBPUSD|4H_FB|SUPPLY|2026-12-29 14:00|1.27592",
+    "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611",
     "USDCAD|1D|DEMAND|2026-12-10|1.42915",
-    "USDJPY|1D|DEMAND|2026-12-01|159.618"
+    "US100.CASH|4H_VOL|SUPPLY|2026-11-13 14:00|28196.62",
+    "US100.CASH|4H_VOL|SUPPLY|2026-12-30 14:00|27732.68"
   ],
   "ignored_trade_ids": [
     "BTCUSD|4H|SQUEEZE_ACTIVE|SHORT|2026-12-28 04:00"
@@ -565,14 +565,14 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "30.12.2026 23:01",
+    "updated_at": "30.12.2026 23:16",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-30 22:01:44",
+  "last_check": "2026-12-30 22:16:51",
   "last_alert": "2026-12-30 18:01:40",
   "last_error": null,
   "history": [
