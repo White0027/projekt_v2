@@ -398,32 +398,12 @@
       "sl": 1.08498,
       "trailing_sl": null,
       "tp": 1.05258,
-      "open_r": 1.12,
-      "price": 1.06213,
+      "open_r": 1.11,
+      "price": 1.06222,
       "decimals": 5,
       "opened_at": "2026-12-18 06:17:13",
       "opened_at_utc": "2026-12-18 06:17:13",
       "entry_hit_utc": "2026-12-18 06:10:00"
-    },
-    "GBPJPY|4H_FB|SUPPLY|2026-12-14 14:00|208.223": {
-      "zone_id": "GBPJPY|4H_FB|SUPPLY|2026-12-14 14:00|208.223",
-      "key": "GBPJPY",
-      "mode": "fx_4h_fb",
-      "timeframe": "4H",
-      "strategy_label": "4H FVG+BOS",
-      "direction": "SHORT",
-      "order_type": "SELL LIMIT",
-      "entry": 208.223,
-      "init_sl": 208.841,
-      "sl": 208.841,
-      "trailing_sl": null,
-      "tp": 206.987,
-      "open_r": 1.92,
-      "price": 207.035,
-      "decimals": 3,
-      "opened_at": "2026-12-29 09:16:56",
-      "opened_at_utc": "2026-12-29 09:16:56",
-      "entry_hit_utc": "2026-12-29 09:00:00"
     },
     "XAUUSD|4H|DONCHIAN_ACTIVE|SHORT|2026-12-29 14:00": {
       "zone_id": "XAUUSD|4H|DONCHIAN_ACTIVE|SHORT|2026-12-29 14:00",
@@ -439,8 +419,8 @@
       "trailing_sl": 3601.95,
       "last_notified_trailing_sl": 3601.77,
       "tp": null,
-      "open_r": 0.04,
-      "price": 3547.95,
+      "open_r": 0.02,
+      "price": 3548.84,
       "decimals": 2,
       "opened_at": "2026-12-29 18:01:48",
       "opened_at_utc": "2026-12-29 18:01:48",
@@ -448,18 +428,18 @@
     }
   },
   "notified_pending": [
-    "AUDCAD|1D|SUPPLY|2026-10-15|0.99225",
-    "USDJPY|1D|DEMAND|2026-12-01|159.618",
-    "USDCAD|1D|DEMAND|2026-12-10|1.42915",
-    "AUDJPY|1D|SUPPLY|2026-11-05|110.436",
-    "GBPUSD|4H_FB|SUPPLY|2026-12-29 14:00|1.27592",
-    "EURGBP|1D|SUPPLY|2026-09-30|0.85705",
-    "EURJPY|1D|SUPPLY|2026-09-02|185.245",
-    "AUDUSD|1D|SUPPLY|2026-12-10|0.65768",
     "GBPCHF|1D|DEMAND|2026-07-06|1.07385",
-    "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611",
     "US100.CASH|4H_VOL|SUPPLY|2026-11-13 14:00|28196.62",
-    "GBPAUD|1D|DEMAND|2026-11-05|1.92456"
+    "USDJPY|1D|DEMAND|2026-12-01|159.618",
+    "GBPUSD|4H_FB|SUPPLY|2026-12-29 14:00|1.27592",
+    "AUDUSD|1D|SUPPLY|2026-12-10|0.65768",
+    "USDCAD|1D|DEMAND|2026-12-10|1.42915",
+    "AUDCAD|1D|SUPPLY|2026-10-15|0.99225",
+    "GBPUSD|4H_FB|SUPPLY|2026-11-12 14:00|1.32611",
+    "AUDJPY|1D|SUPPLY|2026-11-05|110.436",
+    "EURJPY|1D|SUPPLY|2026-09-02|185.245",
+    "GBPAUD|1D|DEMAND|2026-11-05|1.92456",
+    "EURGBP|1D|SUPPLY|2026-09-30|0.85705"
   ],
   "ignored_trade_ids": [],
   "blocked_trade_ids": [],
@@ -513,17 +493,25 @@
   "pinned_dashboard": {
     "discord_message_id": "1578403924497670275",
     "discord_webhook_hash": "b2bea448f0ad5c9f",
-    "updated_at": "30.12.2026 05:16",
+    "updated_at": "30.12.2026 05:31",
     "telegram_message_id": 8,
     "telegram_chat_hash": "9178b3e57d78d20b",
     "telegram_pinned": false,
     "telegram_source_chat_hash": "9178b3e57d78d20b",
     "telegram_pin_forbidden": true
   },
-  "last_check": "2026-12-30 04:16:46",
-  "last_alert": "2026-12-30 01:01:47",
+  "last_check": "2026-12-30 04:31:55",
+  "last_alert": "2026-12-30 04:31:55",
   "last_error": null,
   "history": [
+    {
+      "ts": "2026-12-30 04:31:55",
+      "type": "tp_hit",
+      "title": "TP HIT (+2R): GBPJPY SELL",
+      "channels": [
+        "Telegram"
+      ]
+    },
     {
       "ts": "2026-12-30 01:01:47",
       "type": "new",
@@ -672,14 +660,6 @@
       "ts": "2026-12-16 18:16:54",
       "type": "trailing_update",
       "title": "XAUUSD SHORT:",
-      "channels": [
-        "Telegram"
-      ]
-    },
-    {
-      "ts": "2026-12-16 18:01:58",
-      "type": "new",
-      "title": "XAUUSD SHORT",
       "channels": [
         "Telegram"
       ]
